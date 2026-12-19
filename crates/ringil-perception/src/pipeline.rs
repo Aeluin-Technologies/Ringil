@@ -1,11 +1,10 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
 
 use crate::CameraFrame;
 use eyre::{Context, Result};
-use flume;
-use image::{DynamicImage, RgbImage};
+use image::DynamicImage;
 
 use crate::events::{InstinctEvent, ObjectClass, OrientedBoundingBox};
 use crate::models::buffalo::BuffaloExtractor;
@@ -19,6 +18,7 @@ struct BuffaloJob {
 }
 
 pub struct InstinctPipeline {
+    model_dir: PathBuf,
     yolo: YoloDetector,
     tracker: ByteTrack,
     buffalo_tx: Option<flume::Sender<BuffaloJob>>,
@@ -28,13 +28,19 @@ pub struct InstinctPipeline {
 }
 
 impl InstinctPipeline {
-    /// Create a new [`InstinctPipeline`].
-    pub fn new() -> Result<Self> {
-        let yolo = YoloDetector::new(get_model_path("yolo26s.onnx"))
+    /// Bind all workers to the same deployment directory, independent of the working directory.
+    pub fn new(model_dir: impl Into<PathBuf>) -> Result<Self> {
+        let model_dir = model_dir.into();
+        eyre::ensure!(
+            model_dir.is_absolute(),
+            "expected an absolute model directory"
+        );
+        let yolo = YoloDetector::new(model_dir.join("yolo26s.onnx"))
             .context("Failed to load YOLO model")?;
         let tracker = ByteTrack::new(0.5, 180, 0.8, 0.1);
 
         Ok(Self {
+            model_dir,
             yolo,
             tracker,
             buffalo_tx: None,
@@ -53,7 +59,8 @@ impl InstinctPipeline {
             self.buffalo_tx = None;
             self.buffalo_rx = None;
         } else if self.buffalo_tx.is_none() {
-            let model = BuffaloExtractor::new(get_model_path("buffalo_s"))?;
+            let model =
+                BuffaloExtractor::new(self.model_dir.join("buffalo_s"))?;
             let (tx, rx) = flume::bounded(1);
             let (results, events) = flume::bounded(16);
             Self::spawn_buffalo_worker(model, rx, results)?;
@@ -67,18 +74,6 @@ impl InstinctPipeline {
         self.buffalo_rx.as_ref()
     }
 
-    /// Processes a single frame and returns a batch of immediate events.
-    pub fn process_frame(
-        &mut self,
-        image: DynamicImage,
-    ) -> Result<Vec<InstinctEvent>> {
-        let rgb = image.into_rgb8();
-        self.detect(CameraFrame::rgb(&rgb)?)?;
-        let mut events = Vec::with_capacity(self.tracking_cache.len() * 2);
-        self.track(&mut events, || Ok(rgb))?;
-        Ok(events)
-    }
-
     /// Synchronous callers retain ownership of both the camera frame and event buffer.
     pub fn process_camera(
         &mut self,
@@ -87,7 +82,7 @@ impl InstinctPipeline {
     ) -> Result<()> {
         events.clear();
         self.detect(frame)?;
-        self.track(events, || frame.to_rgb())
+        self.track(events, frame)
     }
 
     fn detect(&mut self, frame: CameraFrame<'_>) -> Result<()> {
@@ -101,7 +96,7 @@ impl InstinctPipeline {
     fn track(
         &mut self,
         events: &mut Vec<InstinctEvent>,
-        retain: impl FnOnce() -> Result<RgbImage>,
+        frame: CameraFrame<'_>,
     ) -> Result<()> {
         let active_tracks = self.tracker.update(&self.tracking_cache)?;
         let shared_image = if self.buffalo_tx.is_some()
@@ -110,7 +105,7 @@ impl InstinctPipeline {
                     && track.is_activated
                     && track.class_id == ObjectClass::Person as i64
             }) {
-            Some(Arc::new(DynamicImage::ImageRgb8(retain()?)))
+            Some(Arc::new(DynamicImage::ImageRgb8(frame.to_rgb()?)))
         } else {
             None
         };
@@ -242,39 +237,30 @@ impl InstinctPipeline {
     }
 }
 
-fn get_model_path(model_name: &str) -> PathBuf {
-    if let Ok(env_path) = std::env::var("MODEL_DIR") {
-        return Path::new(&env_path).join(model_name);
-    }
-
-    if let Some(manifest_dir) = option_env!("CARGO_MANIFEST_DIR") {
-        let crate_path = Path::new(manifest_dir);
-        if let Some(workspace_root) =
-            crate_path.parent().and_then(|p| p.parent())
-        {
-            let model_path = workspace_root.join("models").join(model_name);
-            if model_path.exists() {
-                return model_path;
-            }
-        }
-    }
-
-    Path::new("models").join(model_name)
-}
-
 #[cfg(all(test, feature = "onnx-tests"))]
 mod tests {
     use super::*;
+    use image::RgbImage;
     use std::time::Duration;
+
+    #[test]
+    fn refuses_implicit_model_search_paths() {
+        for directory in ["", ".", "models"] {
+            assert!(InstinctPipeline::new(directory).is_err_and(|error| {
+                error.to_string().contains("absolute model directory")
+            }));
+        }
+    }
 
     #[test]
     fn disabled_worker_owns_no_frames_and_opt_in_preserves_track_identity()
     -> Result<()> {
-        let mut pipeline = InstinctPipeline::new()?;
+        let mut pipeline = InstinctPipeline::new(std::env::var("MODEL_DIR")?)?;
         assert!(pipeline.buffalo_tx.is_none());
         pipeline.extract_embeddings(true)?;
-        let frame = DynamicImage::new_rgb8(64, 64);
-        let events = pipeline.process_frame(frame)?;
+        let frame = RgbImage::new(64, 64);
+        let mut events = Vec::new();
+        pipeline.process_camera(CameraFrame::rgb(&frame)?, &mut events)?;
         let id = events
             .iter()
             .find_map(|event| match event {
@@ -309,7 +295,7 @@ mod tests {
 fn borrowed_frames_reuse_storage_and_never_repeat_stale_events() -> Result<()>
 {
     use crate::{CameraFrame, MAX_DETECTIONS, PixelOrder};
-    let mut pipeline = InstinctPipeline::new()?;
+    let mut pipeline = InstinctPipeline::new(std::env::var("MODEL_DIR")?)?;
     let mut events = Vec::with_capacity(MAX_DETECTIONS * 3);
     let buffers = (events.as_ptr(), pipeline.tracking_cache.as_ptr());
     let mut bytes = vec![0u8; 64 * 193];

@@ -14,10 +14,10 @@ use ringil_dora::{
     Provenance,
     telemetry::{DoraTrace, with_telemetry},
 };
-use ringil_perception::{CameraFrame, MAX_DETECTIONS, PixelOrder};
-
-use ringil_perception::encode_obstacles_to_arrow;
-use ringil_perception::pipeline::InstinctPipeline;
+use ringil_perception::{
+    CameraFrame, InstinctPipeline, MAX_DETECTIONS, PixelOrder,
+    encode_obstacles_to_arrow,
+};
 
 fn main() -> anyhow::Result<()> {
     with_telemetry("ringil-perception", |_| run())
@@ -40,7 +40,8 @@ fn run() -> anyhow::Result<()> {
         .with_unit("s")
         .build();
     let published = meter.u64_counter("ringil.perception.obstacles").build();
-    let mut pipeline = InstinctPipeline::new().map_err(inference_error)?;
+    let mut pipeline = InstinctPipeline::new(std::env::var("MODEL_DIR")?)
+        .map_err(inference_error)?;
     let output = DataId::from("obstacles");
     // Up to one obstacle, one person event and one previous loss per admitted row.
     let mut observations = Vec::with_capacity(3 * MAX_DETECTIONS);

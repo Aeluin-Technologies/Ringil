@@ -7,7 +7,6 @@ use std::path::Path;
 
 use crate::events::{ObjectClass, OrientedBoundingBox};
 use eyre::{ContextCompat, Result, ensure};
-use image::DynamicImage;
 use ort::{
     session::Session,
     value::{TensorElementType, TensorRef},
@@ -51,24 +50,6 @@ impl YoloDetector {
             side: w as u32,
             input: ModelInput::new(w as u32),
         })
-    }
-
-    pub fn detect(
-        &mut self,
-        image: &DynamicImage,
-    ) -> Result<Vec<(OrientedBoundingBox, f32, ObjectClass)>> {
-        let converted;
-        let rgb = if let Some(rgb) = image.as_rgb8() {
-            rgb
-        } else {
-            converted = image.to_rgb8();
-            &converted
-        };
-        let mut detections = Vec::new();
-        self.detect_frame(CameraFrame::rgb(rgb)?, |bbox, score, class| {
-            detections.push((bbox, score, class))
-        })?;
-        Ok(detections)
     }
 
     pub(crate) fn detect_frame(
@@ -164,13 +145,22 @@ fn coco_indices_are_not_ringil_wire_ids() {
 fn letterbox_coordinates_and_invalid_graphs() -> Result<()> {
     let dir = std::path::PathBuf::from(std::env::var("MODEL_DIR")?);
     let mut detector = YoloDetector::new(dir.join("yolo26s.onnx"))?;
-    let image = DynamicImage::new_rgb8(128, 64);
-    let detections = detector.detect(&image)?;
-    let (b, _, _) = detections.first().context("missing box")?;
+    let image = image::RgbImage::new(128, 64);
+    let frame = CameraFrame::rgb(&image)?;
+    let mut detections = Vec::new();
+    detector.detect_frame(frame, |bbox, _, _| detections.push(bbox))?;
+    let [b] = detections.as_slice() else {
+        eyre::bail!("expected exactly one box")
+    };
     assert_eq!(b.to_tlwh(), [16.0, 0.0, 96.0, 64.0]);
     assert!(YoloDetector::new(dir.join("buffalo_s/det_10g.onnx")).is_err());
     let mut invalid = YoloDetector::new(dir.join("invalid.onnx"))?;
-    assert!(invalid.detect(&image).is_err());
+    assert!(
+        invalid
+            .detect_frame(frame, |bbox, _, _| detections.push(bbox))
+            .is_err()
+    );
+    assert_eq!(detections.len(), 1);
     Ok(())
 }
 
