@@ -34,6 +34,16 @@ To receive live telemetry from PX4 SIH through three processes under
 The observer independently verifies the GOL symbol, source digest, boot time
 and state of each event. No PX4 command is sent by these nodes.
 
+The standard tests decode the [reference clip](crates/ringil-perception/tests/test_sample.mp4)
+and run a generated ONNX detector, tracking and GOL validation over all
+577 frames. To repeat the [CPU replay](docs/qualification.md#video-replay)
+with approved local YOLO26s weights, run the following command. The test
+verifies the file digest and removes the temporary model after the run.
+
+```sh
+nix run .#test --accept-flake-config -- --camera /path/to/yolo26s.onnx
+```
+
 ## Components
 
 - [ringil-core](crates/ringil-core) runs GOL rules and invariants through

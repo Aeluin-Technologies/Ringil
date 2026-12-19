@@ -1,24 +1,22 @@
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::time::Instant;
 
 use dora_node_api::arrow_v59::array::{
-    Array, Float32Array, ListArray, StructArray, UInt8Array, UInt32Array,
-    UInt64Array,
+    Array, ListArray, StructArray, UInt8Array, UInt32Array,
 };
-use dora_node_api::arrow_v59::datatypes::{DataType, Field, Fields};
 use dora_node_api::{
     self, DoraNode, Event, MetadataParameters, Parameter,
     dora_core::config::DataId,
 };
 use galadril_telemetry::{ConfigureTelemetry, TelemetryConfig};
-use ringil_core::{Obstacle, ObstacleContract};
+use ringil_core::ObstacleContract;
 use ringil_dora::{
     Provenance,
     telemetry::{DoraTrace, with_telemetry},
 };
 use ringil_perception::{CameraFrame, MAX_DETECTIONS, PixelOrder};
 
-use ringil_perception::events::InstinctEvent;
+use ringil_perception::encode_obstacles_to_arrow;
 use ringil_perception::pipeline::InstinctPipeline;
 
 fn main() -> anyhow::Result<()> {
@@ -181,88 +179,11 @@ fn decode_ros2_image(
     Ok(frame)
 }
 
-/// Only a complete, validated observation batch can leave the tracker.
-fn encode_obstacles_to_arrow(
-    contract: &ObstacleContract,
-    events: &[InstinctEvent],
-) -> anyhow::Result<Option<StructArray>> {
-    let count = events
-        .iter()
-        .filter(|e| matches!(e, InstinctEvent::ObstacleDetected { .. }))
-        .count();
-    if count == 0 {
-        return Ok(None);
-    }
-    let mut ids = Vec::with_capacity(count);
-    let mut classes = Vec::with_capacity(count);
-    let mut cxs = Vec::with_capacity(count);
-    let mut cys = Vec::with_capacity(count);
-    let mut widths = Vec::with_capacity(count);
-    let mut heights = Vec::with_capacity(count);
-    let mut confs = Vec::with_capacity(count);
-
-    for event in events {
-        if let InstinctEvent::ObstacleDetected {
-            id,
-            class,
-            obb,
-            confidence,
-        } = event
-        {
-            anyhow::ensure!(
-                obb.angle == 0.0,
-                "oriented box cannot be published without angle"
-            );
-            contract.check(&Obstacle {
-                id: *id,
-                class: *class,
-                cx: obb.cx,
-                cy: obb.cy,
-                width: obb.width,
-                height: obb.height,
-                confidence: *confidence,
-            })?;
-            ids.push(*id);
-            classes.push(*class as u8);
-            cxs.push(obb.cx);
-            cys.push(obb.cy);
-            widths.push(obb.width);
-            heights.push(obb.height);
-            confs.push(*confidence);
-        }
-    }
-
-    static FIELDS: LazyLock<Fields> = LazyLock::new(|| {
-        vec![
-            Arc::new(Field::new("id", DataType::UInt64, false)),
-            Arc::new(Field::new("class", DataType::UInt8, false)),
-            Arc::new(Field::new("cx", DataType::Float32, false)),
-            Arc::new(Field::new("cy", DataType::Float32, false)),
-            Arc::new(Field::new("width", DataType::Float32, false)),
-            Arc::new(Field::new("height", DataType::Float32, false)),
-            Arc::new(Field::new("confidence", DataType::Float32, false)),
-        ]
-        .into()
-    });
-
-    let arrays: Vec<Arc<dyn Array>> = vec![
-        Arc::new(UInt64Array::from(ids)),
-        Arc::new(UInt8Array::from(classes)),
-        Arc::new(Float32Array::from(cxs)),
-        Arc::new(Float32Array::from(cys)),
-        Arc::new(Float32Array::from(widths)),
-        Arc::new(Float32Array::from(heights)),
-        Arc::new(Float32Array::from(confs)),
-    ];
-
-    Ok(Some(StructArray::try_new(FIELDS.clone(), arrays, None)?))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use dora_node_api::arrow_v59::array::StringArray;
-    use dora_node_api::arrow_v59::datatypes::UInt8Type;
+    use dora_node_api::arrow_v59::datatypes::{DataType, Field, UInt8Type};
 
     fn image(
         encoding: &str,
@@ -398,49 +319,6 @@ fn dora_keeps_the_track_across_two_images() -> anyhow::Result<()> {
         assert_eq!(obstacle.get("width"), Some(&json!(48.0)));
         assert_eq!(obstacle.get("id"), Some(&json!(1)));
     }
-    Ok(())
-}
-
-#[test]
-fn obstacle_publication_is_atomic_and_excludes_identity_data()
--> anyhow::Result<()> {
-    use ringil_perception::{ObjectClass, OrientedBoundingBox};
-    let contract = ringil_core::ObstacleContract::load()?;
-    let detection = |confidence| InstinctEvent::ObstacleDetected {
-        id: 1,
-        class: ObjectClass::Car,
-        obb: OrientedBoundingBox {
-            cx: 10.0,
-            cy: 10.0,
-            width: 5.0,
-            height: 7.0,
-            angle: 0.0,
-        },
-        confidence,
-    };
-    let identity = InstinctEvent::PersonIdentityExtracted {
-        track_id: 1,
-        embedding: vec![0.5; 512],
-    };
-    assert!(
-        encode_obstacles_to_arrow(
-            &contract,
-            &[detection(0.9), detection(f32::NAN)]
-        )
-        .is_err()
-    );
-    assert!(
-        encode_obstacles_to_arrow(&contract, std::slice::from_ref(&identity))?
-            .is_none()
-    );
-    let batch =
-        encode_obstacles_to_arrow(&contract, &[detection(0.9), identity])?
-            .ok_or_else(|| anyhow::anyhow!("valid observation missing"))?;
-    assert_eq!(batch.len(), 1);
-    assert_eq!(
-        batch.column_names(),
-        ["id", "class", "cx", "cy", "width", "height", "confidence"]
-    );
     Ok(())
 }
 

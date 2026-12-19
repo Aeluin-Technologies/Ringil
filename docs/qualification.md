@@ -231,12 +231,12 @@ to these boundaries.
   decisions including fallible propagation, and uses executable lines where
   branch counts are unavailable. CRAP is `CC + CC² × (1 − coverage)³`.
   Unmeasured functions and scores above 30 fail the check. The 10–30 band
-  requires review. On ARM64 Darwin, 44 Rust tests and 22 Python tests passed.
-  LLVM covered 2,579 of 2,799 executable lines in crate source trees (92.1%,
-  including inline tests and excluding examples). Of 161 functions, zero were unmapped, 14 scored 10–30,
+  requires review. On ARM64 Darwin, 50 Rust tests and 23 Python tests passed.
+  LLVM covered 2,977 of 3,206 executable lines in crate source trees (92.9%,
+  including inline tests and excluding examples). Of 186 functions, zero were unmapped, 15 scored 10–30,
   and none exceeded 30. The highest score was 26 for the wire class match.
   Review priorities include the binary embedding codec and input error
-  handling. Linux-only manual FFmpeg video rendering was not exercised.
+  handling.
 
 ### Local latency
 
@@ -265,8 +265,10 @@ allocate. No hard real-time guarantee follows from these results.
 The [perception ontology](../crates/ringil-core/ontology/perception.gol)
 checks every tracked obstacle before Arrow publication. The nominal GOL
 owner is `ringil.perception` version 1.0.0, entity `Obstacle`. A malformed
-row rejects the entire output batch. The output excludes embeddings and
-copies only an optional positive integer `timestamp_ns` from the camera.
+row, duplicate track ID or batch of more than 300 obstacles rejects the
+whole frame at the [Arrow boundary](../crates/ringil-perception/src/obstacles.rs).
+The output excludes embeddings and copies only an optional positive
+integer `timestamp_ns` from the camera.
 The adapter supplies its own symbol, ontology digest and trace parent.
 This digest identifies the rule source only. Model weights require their
 own verification.
@@ -332,6 +334,56 @@ were 2.563, 2.987 and 4.838 ms. The independent oracle took 17.910,
 19.956 and 28.380 ms including its own padded image and tensor allocation.
 The oracle is a correctness reference. These numbers do not estimate
 a speedup over the former binary or include ONNX inference.
+
+### Video replay
+
+The [integration test](../crates/ringil-perception/tests/pipeline_tests.rs)
+streams a [digest-checked clip](../tests/test_models.py) through FFmpeg
+9.0.2 into one reusable 640×286 RGB buffer. It checks decoder exit status,
+frame boundaries, all 577 frames, unique positive IDs in each output batch,
+track continuity, absence of embedding events and equality between tracker
+and published row counts. The old ignored Linux rendering test and its
+Rust drawing and codec dependencies have been removed. The Nix test app
+and development shell provide the headless decoder. The production package
+does not require FFmpeg for this path.
+
+The normal run uses the generated ONNX graph. It produces one observation
+per frame with the same ID across all 576 transitions. For the project model
+run the following command with a local copy of the release file.
+
+```sh
+nix run .#test --accept-flake-config -- --camera /path/to/yolo26s.onnx
+```
+
+The test app first runs the regular gates, verifies SHA-256
+`171823fbe87a1ee6178e4dc34526f3557582ac5eb7f8e1a215188d865db845d2`
+on a temporary copy and runs the same test with four ORT intra-op threads.
+Only `ringil-perception` is compiled at optimization level 3 in the test
+profile. The timer starts after each frame read and includes frame
+validation, projection into the 640×640 tensor, inference, association,
+GOL checks and Arrow construction. The first frame is included. Timing
+excludes model loading, decoding, transport and test assertions.
+
+On ARM64 Darwin, YOLO26s produced 4,855 observations in 577 batches.
+Of these, 4,800 shared an ID with the immediately preceding frame.
+The Nix replay took 53.51 s. Per-frame p50, p95 and p99 were 90.145,
+104.588 and 127.057 ms. A second run overlapping a workspace test at
+the end measured 107.874, 153.631 and 231.071 ms. Its output counts
+were unchanged. The system denied access to the memory counter on that
+run. These timings do not establish a real-time bound.
+
+A separate invocation of the same test executable under Darwin
+`/usr/bin/time -l` with the verified weights reproduced both counts.
+It reported 58.41 s elapsed, 226.63 s user CPU, 1.54 s system CPU and
+252,100,608 bytes maximum resident set size (240.4 MiB). Per-frame p50,
+p95 and p99 were 97.740, 120.894 and 157.060 ms. The command measures
+a test run with model initialization and an FFmpeg subprocess. It cannot
+isolate the detector's memory cost or predict Jetson consumption.
+
+This clip has no ground truth here. A repeated ID measures continuity of
+the tracker output and cannot establish correct association or detector
+accuracy. The test runs offline, with no camera, flight controller,
+embedding worker or annotated output file.
 
 ### Tracker saturation
 
