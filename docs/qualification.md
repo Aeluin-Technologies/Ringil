@@ -1,8 +1,9 @@
 # Qualification record · 19 December 2026
 
-**Decision.** Keep Lyrical. Retain uXRCE-DDS as the reference to qualify.
+Keep Lyrical. Retain uXRCE-DDS as the reference to qualify.
 Keep native Zenoh experimental. Neither profile is approved for hardware.
 All flight experiments used a single disarmed, software-only PX4 SIH instance.
+See the [phase report](phase-one.md) for the current boundaries and open work.
 
 ## Reproduction
 
@@ -211,6 +212,7 @@ with identity checks verified that every source trace ID was distinct.
 | Full IMU and OTLP with a subsequent Fast DDS codec check | 0.865 | 2.154 | 3.371 |
 | Full IMU after sharing loopback OTLP setup with Lyrical | 0.793 | 6.343 | 8.805 |
 | IMU alone after controller and event loop consolidation | 0.896 | 1.873 | 3.213 |
+| Phase one closeout with the separated GOL bindings | 0.685 | 2.259 | 4.423 |
 
 Scheduling varied between trials. Their difference does not isolate exporter cost.
 
@@ -289,7 +291,13 @@ and time synchronization are separate gates.
 
 The reference needs [Fast DDS 3.6.x and Micro XRCE Agent 3.0.2](https://docs.px4.io/main/en/middleware/uxrce_dds)
 with `CONFIG_UXRCE_DDS_CLIENT_USE_DDS_V3=y`. The upstream default is off.
-The locked Nix packages lack that agent. A future pinned build must
+The locked Nix packages lack that agent. A disposable offline ARM64 build
+linked the 1.18.0 SIH firmware with the v3 client Git submodule
+`c88fb537e89a1095c49a6a535a55378d4c14cf2c` and separately built
+[Agent 3.0.2](https://github.com/eProsima/Micro-XRCE-DDS-Agent/tree/a88c712b41a01e92583f4723f7f4f686863cf657)
+against Lyrical's Fast DDS 3.6.2. This was a build probe only. Its temporary
+inputs and binaries are outside the flake. No connected XRCE session ran.
+A future pinned build must
 demonstrate the matching client and agent with the same observer, ROS domain
 and message hash, then exercise agent loss, clock convergence and recovery.
 No fallback to an incompatible agent is configured.
@@ -340,9 +348,8 @@ The [Dora adapter](../crates/ringil-dora) owns the wire envelope and
 telemetry integration. The workspace test suite includes the core unit and
 integration tests.
 
-The engineering, ontology, distributed pipelines, observability, security,
-property testing, performance and code quality guidance from Galadril maps
-to these boundaries.
+The [Ringil engineering skill](../.agents/skills/ringil-engineering/SKILL.md)
+maps Galadril guidance to these boundaries.
 
 - **Contracts.** The domain checks physical limits on temperature,
   finite IMU axes and positive boot stamps. The GOL parser and semantic analyser validate
@@ -405,9 +412,9 @@ to these boundaries.
   decisions including fallible propagation, and uses executable lines where
   branch counts are unavailable. CRAP is `CC + CC² × (1 − coverage)³`.
   Unmeasured functions and scores above 30 fail the check. The 10–30 band
-  requires review. On ARM64 Darwin, 60 Rust tests and 29 Python tests passed.
-  LLVM covered 3,385 of 3,615 executable lines in crate source trees (93.6%,
-  including inline tests and excluding examples). Of 202 functions, zero were unmapped, 17 scored 10–30,
+  requires review. On ARM64 Darwin, 62 Rust tests and 32 Python tests passed.
+  LLVM covered 3,374 of 3,593 executable lines in crate source trees (93.9%,
+  including inline tests and excluding examples). Of 200 functions, zero were unmapped, 16 scored 10–30,
   and none exceeded 30. The highest score was 26 for the wire class match.
   Review priorities include the binary embedding codec and input error
   handling.
@@ -475,7 +482,9 @@ metadata. The former FP16 description was inaccurate. Check license and
 distribution rights independently before installing weights. With an approved
 local copy, run `bash models/setup_models.sh /path/to/yolo26s.onnx models`
 from the repository root and export `MODEL_DIR="$PWD/models"` in the
-development shell. The installer refuses digest mismatch and existing
+development shell. The executable passes that absolute directory to the
+pipeline once. Relative paths and fallback searches in the build tree
+are excluded. The installer refuses digest mismatch and existing
 destinations. It does not fetch identity models. Actual detector accuracy,
 real embedding models, TensorRT execution and GPU load remain unqualified.
 
@@ -560,6 +569,10 @@ the tracker output and cannot establish correct association or detector
 accuracy. The test runs offline, with no camera, flight controller,
 embedding worker or annotated output file.
 
+The final replay after consolidating the borrowed frame API reproduced
+577 batches, 4,855 observations and 4,800 continuations in 53.39 s.
+The per-frame p50, p95 and p99 were 89.482, 105.526 and 128.492 ms.
+
 ### Tracker saturation
 
 The [ByteTrack adapter](../crates/ringil-perception/src/tracking/bytetrack.rs)
@@ -619,12 +632,16 @@ the overlay's TensorRT ABI.
    Forcing `config.system.build.toplevel.drvPath` hit the Lyrical
    `zenoh-cpp-vendor` import of the zenoh-c Cargo lock at
    `07b0d432121933cb368528153df000463292635d`, requiring a Linux builder.
-   The CI matrix has not run here. Verify dependency fetches, deployment
+   Local evaluation of the account, device policy, network allowlist,
+   real-time restriction and activation targets succeeded for all four profiles.
+   Verify dependency fetches, deployment
    licenses, ROS type data, daemon startup and systemd limits on that host.
 2. Keep the analytics service disabled at production boot. Its development
-   unit uses a dynamic account, closed devices, loopback access, 256 MiB and
+   unit uses the dynamic account `ringil-analysis`, closed devices, loopback access, 256 MiB and
    50% CPU. WireGuard is optional. Provision administrative keys and a
-   recovery path before installation. The EFI monitor now stops analytics
+   recovery path before installation. Audit any pre-existing static
+   `ringil` user on upgrades. The configuration no longer declares it or
+   grants the previous hardware groups and PAM limits. The EFI monitor stops analytics
    on policy violation. It cannot wipe storage. Check read-only boot updates,
    secure boot, key handling and recovery separately. No system was activated.
 3. Require exact native CDR lengths and reproduce both transports on pinned builds with receiver-only policies,
