@@ -3,8 +3,8 @@ use dora_ros2_bridge::{
     transport::zenoh::compatibility::TypeDescriptionResolver,
     transport::zenoh::{Context, ContextOptions},
 };
-use ringil_bridge::telemetry::with_telemetry;
 use ringil_bridge::{dora, ros::TemperatureTopic};
+use ringil_dora::telemetry::with_telemetry;
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
@@ -12,7 +12,7 @@ fn main() -> Result<()> {
         (None, None) => false,
         (Some("--imu"), None) => true,
         (Some("--simulate"), None) => {
-            println!("{:?}", ringil_bridge::simulation::measure(300_000)?);
+            println!("{:?}", ringil_core::simulation::measure(300_000)?);
             return Ok(());
         },
         _ => anyhow::bail!("expected --simulate or --imu"),

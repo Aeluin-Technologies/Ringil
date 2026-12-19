@@ -1,6 +1,8 @@
 //! Evaluate embedded GOL contracts locally with no effect or traversal rights.
 
 mod contract;
+mod perception;
+pub use perception::ObstacleContract;
 
 use crate::{Reading, State};
 use anyhow::{Context, Result, bail, ensure};

@@ -21,9 +21,9 @@ DORA_TEST_WRITE_OUTPUTS_TO="$work/imu.jsonl" \
 cat "$work/imu.jsonl"
 ```
 
-The [thermal rules](crates/ringil-bridge/ontology/telemetry.gol) classify
+The [thermal rules](crates/ringil-core/ontology/telemetry.gol) classify
 300,000 observations into equal groups. Below −20 °C is cold and 60 °C or
-above is hot. The [IMU rule](crates/ringil-bridge/ontology/imu.gol) emits
+above is hot. The [IMU rule](crates/ringil-core/ontology/imu.gol) emits
 `First`, `Continuous`, then `Gap` for 4,000, 8,000 and 28,000 µs. The
 fixture also injects zero, an out-of-range Dora timestamp and a duplicate.
 The bridge rejects all three and continues. These are
@@ -36,12 +36,17 @@ and state of each event. No PX4 command is sent by these nodes.
 
 ## Components
 
-- [ringil-bridge](crates/ringil-bridge) uses Galadril's pinned Rust GOL
-  parser, semantic analysis, scalar contract evaluator, worker admission
-  and telemetry. The typed observation boundary keeps transport APIs
-  out of the domain.
+- [ringil-core](crates/ringil-core) runs GOL rules and invariants through
+  Galadril's pinned Rust parser, semantic analyzer and scalar evaluator.
+  Its IMU and thermal streams use Galadril's worker supervisor.
+- [ringil-dora](crates/ringil-dora) binds local GOL provenance to Dora
+  outputs and propagates trace parents through Galadril telemetry.
+- [ringil-bridge](crates/ringil-bridge) adapts ROS 2 over Zenoh and Dora
+  events to typed observations. The core has no middleware dependency.
 - [ringil-perception](crates/ringil-perception) decodes ROS images in
-  Arrow, evaluates an ONNX detector and tracks obstacles. It runs separately
+  Arrow, evaluates an ONNX detector and tracks obstacles. Each output
+  batch passes the [perception contract](crates/ringil-core/ontology/perception.gol)
+  before publication. This process runs separately
   from the flight controller. Optional embedding extraction defaults to off.
 - [ringil-communication](crates/ringil-communication) uses versioned
   Passerelle contracts. Its messaging layer is outside the PX4 experiment.

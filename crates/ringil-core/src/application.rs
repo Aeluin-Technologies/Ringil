@@ -1,4 +1,3 @@
-use std::fmt::Write;
 use std::num::NonZeroUsize;
 
 use crate::{
@@ -38,10 +37,7 @@ impl Stream {
     ) -> Result<Self> {
         let mut supervisor =
             Supervisor::new(capacity, capacity, NonZeroUsize::MIN);
-        let mut source_hash = String::with_capacity(64);
-        for byte in digest {
-            write!(source_hash, "{byte:02x}")?;
-        }
+        let source_hash = crate::source_hash(digest)?;
         let binding = format!("{kind}-{source_hash}");
         let affinity = Affinity::new(
             "local".try_into()?,
@@ -78,7 +74,7 @@ impl Stream {
 }
 
 impl ImuPipeline {
-    pub(crate) fn owner(&self) -> &galadril_ontology::SymbolRef {
+    pub fn owner(&self) -> &galadril_ontology::SymbolRef {
         self.rules.checks.owner()
     }
 
@@ -119,7 +115,7 @@ impl Pipeline {
         })
     }
 
-    pub(crate) fn owner(&self) -> &galadril_ontology::SymbolRef {
+    pub fn owner(&self) -> &galadril_ontology::SymbolRef {
         self.rules.checks.owner()
     }
 

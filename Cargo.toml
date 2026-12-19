@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/ringil-core",
+    "crates/ringil-dora",
     "crates/ringil-bridge",
     "crates/ringil-communication",
     "crates/ringil-perception",
@@ -13,6 +15,12 @@ license-file = "LICENSE"
 repository = "https://github.com/RealHinome/Ringil"
 
 [workspace.dependencies]
+ringil-core = { path = "crates/ringil-core" }
+ringil-dora = { path = "crates/ringil-dora" }
+galadril-ontology = { git = "https://github.com/Aeluin-Technologies/Galadril.git", rev = "f7a228e171809e00965dfffd974b85db341f2195", default-features = false, features = ["parser", "archive"] }
+galadril-telemetry = { git = "https://github.com/Aeluin-Technologies/Galadril.git", rev = "f7a228e171809e00965dfffd974b85db341f2195" }
+vision-orchestration = { git = "https://github.com/Aeluin-Technologies/Galadril.git", rev = "f7a228e171809e00965dfffd974b85db341f2195" }
+opentelemetry = { version = "0.32", default-features = false, features = ["trace", "metrics"] }
 flume = "0.12"
 dora-node-api = { version = "=1.2.0", default-features = false, features = ["arrow-v59"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
