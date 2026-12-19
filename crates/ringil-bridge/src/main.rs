@@ -1,6 +1,6 @@
 use anyhow::{Context as _, Result};
 use dora_ros2_bridge::{
-    dora_message::descriptor::RmwZenohCompatibility,
+    transport::zenoh::compatibility::TypeDescriptionResolver,
     transport::zenoh::{Context, ContextOptions},
 };
 use galadril_telemetry::{ConfigureTelemetry, TelemetryConfig};
@@ -47,8 +47,10 @@ fn run(runtime: &tokio::runtime::Runtime) -> Result<()> {
     let config_uri = std::env::var("ZENOH_SESSION_CONFIG_URI")
         .context("missing Zenoh session policy")?;
     let domain_id = std::env::var("ROS_DOMAIN_ID")?.parse::<u16>()?.into();
-    let topic =
-        TemperatureTopic::new(domain_id, RmwZenohCompatibility::Rep2016)?;
+    let topic = TemperatureTopic::new(
+        domain_id,
+        &TypeDescriptionResolver::from_ament_prefix_path(),
+    )?;
     let context = runtime.block_on(Context::open(ContextOptions {
         domain_id,
         config_uri: Some(config_uri),

@@ -27,13 +27,21 @@ pub struct TemperatureTopic {
 }
 
 impl TemperatureTopic {
-    pub fn new(domain: usize, profile: RmwZenohCompatibility) -> Result<Self> {
+    pub fn new(
+        domain: usize,
+        resolver: &TypeDescriptionResolver,
+    ) -> Result<Self> {
         let identity = resolve_message(
-            profile,
+            RmwZenohCompatibility::Rep2016,
             "std_msgs",
             "Float64",
-            &TypeDescriptionResolver::from_ament_prefix_path(),
+            resolver,
         )?;
+        anyhow::ensure!(
+            identity.key_hash_component()
+                == "RIHS01_705ba9c3d1a09df43737eb67095534de36fd426c0587779bda2bc51fe790182a",
+            "incompatible std_msgs/msg/Float64 identity"
+        );
         let key = DataKey::new(domain, TOPIC, &identity)?;
         let qos = Ros2Qos::default();
         let token = TopicToken {

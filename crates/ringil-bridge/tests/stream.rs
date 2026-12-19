@@ -41,3 +41,24 @@ fn saturation_workload_is_reproducible() -> anyhow::Result<()> {
     assert!(ringil_bridge::simulation::measure(0).is_err());
     Ok(())
 }
+
+#[test]
+fn classification_is_monotone_across_the_sensor_domain() -> anyhow::Result<()>
+{
+    let mut pipeline = Pipeline::start(Pipeline::BUDGET)?;
+    let mut previous = 0;
+    for (index, centi) in (-27_315..=100_000).enumerate() {
+        let reading =
+            Reading::new(u64::try_from(index)? + 1, f64::from(centi) / 100.0)?;
+        assert_eq!(reading.millicelsius(), centi * 10);
+        let rank = match pipeline.process(reading)?.state {
+            State::Cold => 0,
+            State::Nominal => 1,
+            State::Hot => 2,
+        };
+        assert!(rank >= previous);
+        previous = rank;
+    }
+    assert_eq!(previous, 2);
+    Ok(())
+}
