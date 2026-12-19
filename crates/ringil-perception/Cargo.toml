@@ -28,12 +28,6 @@ nalgebra = "0.35"
 onnx-tests = []
 jetson = ["ort/tensorrt"]
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-ffmpeg-next = "9"
-imageproc = "0.26"
-ab_glyph = "0.2.32"
-dejavu = "2.37"
-
 [[test]]
 name = "pipeline_tests"
 

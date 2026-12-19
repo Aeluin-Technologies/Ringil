@@ -12,5 +12,5 @@ pkgs.rustPlatform.buildRustPackage {
   };
   buildFeatures = ["ringil-perception/jetson"];
   nativeBuildInputs = with pkgs; [pkg-config protobuf cmake rustPlatform.bindgenHook];
-  buildInputs = with pkgs; [openssl ffmpeg];
+  buildInputs = with pkgs; [openssl];
 }

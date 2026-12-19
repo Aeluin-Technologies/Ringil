@@ -161,11 +161,11 @@
         pkgs = nixpkgs.legacyPackages.${system};
         nativeLibraries = with pkgs;
           [openssl]
-          ++ lib.optionals stdenv.hostPlatform.isLinux [glib gst_all_1.gstreamer gst_all_1.gst-plugins-base ffmpeg udev v4l-utils];
+          ++ lib.optionals stdenv.hostPlatform.isLinux [glib gst_all_1.gstreamer gst_all_1.gst-plugins-base udev v4l-utils];
         test = pkgs.writeShellApplication {
           name = "ringil-test";
           runtimeInputs = with pkgs;
-            [cargo rustc rustfmt clippy pkg-config protobuf cmake alejandra nix bash ripgrep stdenv.cc llvmPackages_23.llvm (python3.withPackages (ps: [ps.tree-sitter ps.tree-sitter-rust ps.onnx ps.numpy]))]
+            [cargo rustc rustfmt clippy pkg-config protobuf cmake ffmpeg-headless alejandra nix bash ripgrep stdenv.cc llvmPackages_23.llvm (python3.withPackages (ps: [ps.tree-sitter ps.tree-sitter-rust ps.onnx ps.numpy]))]
             ++ lib.optionals stdenv.hostPlatform.isLinux [libclang util-linux]
             ++ nativeLibraries;
           text = ''
@@ -192,6 +192,7 @@
             export ORT_DYLIB_PATH="${pkgs.onnxruntime}/lib/libonnxruntime${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}"
             mkdir -p "$CARGO_TARGET_DIR"
             MODEL_DIR=$(mktemp -d "$CARGO_TARGET_DIR/onnx.XXXXXXXX")
+            unset RINGIL_TEST_YOLO26S
             export MODEL_DIR
             python3 -B tools/onnx_fixtures.py "$MODEL_DIR"
             cargo clippy --workspace --all-targets --locked --features ringil-perception/onnx-tests -- -D warnings
@@ -201,6 +202,16 @@
             cargo build --workspace --locked --example sih --bin ringil-bridge
             if [[ "''${1:-}" == --coverage ]]; then
               bash tools/coverage.sh
+            elif [[ "''${1:-}" == --camera ]]; then
+              if [[ $# -ne 2 ]]; then
+                echo "usage: --camera VERIFIED_YOLO26S_FILE" >&2
+                exit 1
+              fi
+              MODEL_DIR=$(mktemp -d "$CARGO_TARGET_DIR/verified.XXXXXXXX")
+              trap 'rm -f -- "$MODEL_DIR/yolo26s.onnx"; rmdir -- "$MODEL_DIR"' EXIT
+              bash models/setup_models.sh "$2" "$MODEL_DIR"
+              RINGIL_TEST_YOLO26S=1 cargo test --workspace --locked --features ringil-perception/onnx-tests \
+                --test pipeline_tests --config profile.test.package.ringil-perception.opt-level=3 -- --nocapture
             elif [[ "''${1:-}" == --trace-sih ]]; then
               RINGIL_TRACE_SIH=1 cargo test --workspace --locked --test otlp -- --nocapture
             fi
@@ -254,7 +265,7 @@
         name = "drone-dev";
 
         packages = with pkgs;
-          [cargo rustc rustfmt clippy pkg-config protobuf cmake alejandra]
+          [cargo rustc rustfmt clippy pkg-config protobuf cmake ffmpeg-headless alejandra]
           ++ lib.optionals stdenv.hostPlatform.isLinux [
             colcon
             rosPackages.lyrical.ros-core
@@ -263,7 +274,7 @@
 
         buildInputs = with pkgs;
           [openssl]
-          ++ lib.optionals stdenv.hostPlatform.isLinux [glib udev v4l-utils gst_all_1.gstreamer gst_all_1.gst-plugins-base ffmpeg libclang];
+          ++ lib.optionals stdenv.hostPlatform.isLinux [glib udev v4l-utils gst_all_1.gstreamer gst_all_1.gst-plugins-base libclang];
 
         shellHook = ''
           export ORT_DYLIB_PATH="${pkgs.onnxruntime}/lib/libonnxruntime${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}"
