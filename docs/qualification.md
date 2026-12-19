@@ -1,0 +1,236 @@
+# Qualification record · 19 December 2026
+
+**Decision.** Keep Lyrical. Retain uXRCE-DDS as the reference to qualify.
+Keep native Zenoh experimental. Neither profile is approved for hardware.
+All flight experiments used a single disarmed, software-only PX4 SIH instance.
+
+## Reproduction
+
+Run the standard Nix tests in the [quick start](../README.md) first. Use
+Docker with ARM64 Linux images. The native experiment additionally requires
+the GitHub CLI with read access to public Actions artifacts. Use a fresh,
+private cache directory. Each script verifies its inputs, and the two ROS
+scripts share a staging archive so run them sequentially.
+
+```sh
+export RINGIL_ROS_CACHE="$(mktemp -d)"
+python3 -B tests/sitl.py
+python3 -B tests/lyrical.py
+python3 -B tests/px4_native.py
+python3 -B tests/px4_native.py --router-restart
+```
+
+The final command currently **fails**. CI runs that trial on manual dispatch
+and preserves its exit status. Missing artifacts and changed checksums are
+errors. Network access is required for acquisition. The simulator containers
+use `--network none`, no host mounts, no exported ports, dropped capabilities,
+no new privileges, and memory and PID limits. Lyrical's temperature trial
+uses a transient host loopback socket and Docker stdio to connect to the
+container router. The PX4 trial passes only the measurement log back to the
+host. Use an isolated test host. Local peers are not authenticated by this
+setup. No hardware, fleet network or Galadril link belongs in this test.
+
+## PX4 release and upstream comparison
+
+The [v1.18.0 release](https://github.com/PX4/PX4-Autopilot/releases/tag/v1.18.0)
+resolves to `935addf1d6bec6e955b155494a52e7eb4b750eb3`.
+The [inspected main revision](https://github.com/PX4/PX4-Autopilot/compare/935addf1d6bec6e955b155494a52e7eb4b750eb3...5e6c9a650aff1c8992cd6328a201c24dd2121334)
+had 2,177 commits ahead and 235 behind. The branches diverged. The comparison
+is not a linear changelog.
+
+- The pinned 1.18.0 ARM64 container in [sitl.py](../tests/sitl.py) has
+  the uXRCE client. The native Zenoh command was unavailable in this image.
+- The [main startup script](https://github.com/PX4/PX4-Autopilot/blob/5e6c9a650aff1c8992cd6328a201c24dd2121334/ROMFS/px4fmu_common/init.d-posix/rcS)
+  selects `PX4_ROS2_MIDDLEWARE=uxrce_dds|zenoh|none`. The SITL board
+  enables both clients and Zenoh publication overrides. The Zenoh module
+  defaults to type hashes and experimental RMW liveliness. The locator
+  can be set with `PX4_ZENOH_LOCATOR`.
+- The executable tested was the upstream ARM64 package from
+  [PX4 Actions run 50349891704](https://github.com/PX4/PX4-Autopilot/actions/runs/50349891704),
+  artifact 17250908168, commit `48837227a15fb0e115cdaf6c1315f61d68d02f34`.
+  [px4_native.py](../tests/px4_native.py) checks the ZIP, package and
+  runtime Git revision. No patch or fork was applied. The SITL board,
+  both topic maps, Zenoh publisher, SensorCombined and BatteryStatus
+  sources matched the inspected tip. This comparison does not imply
+  binary equivalence to the tip.
+- The [ROS image and two RMW packages](../tests/lyrical.py), [Ubuntu
+  dependencies](../tests/ubuntu-arm64.sha256) and [px4_msgs](https://github.com/PX4/px4_msgs/tree/e0aa3ab6a4415c6208d700256f9dd839982bd7a7)
+  are pinned by digest or commit and checksums. Only SensorCombined is
+  generated. GitHub artifacts expire and apt repositories rotate. Preserve
+  the checked files and images in a controlled cache for later replay.
+  This is a verified binary experiment, not a reproducible PX4 source build.
+
+## Measurements and interpretation
+
+| Boundary | Evidence | Limit |
+| --- | --- | --- |
+| uXRCE-DDS reference | 1.18.0 reported the UDP client running, disconnected from 127.0.0.1 port 8888, time sync false. IMU advanced from 3,440,000 to 5,496,000 µs. Disarmed, failsafe false, clean exit. | No agent, no DDS-to-ROS delivery. A preflight heading warning appeared in diagnostics. |
+| Lyrical to Ringil | Three independent 10 Hz Float64 publishers at −25, 18 and 64 °C produced 30 outputs in order, Cold → Nominal → Hot, including publisher recreation. | Real ROS and Zenoh, Dora integration harness with 20 Hz ticks. No deployed Dora daemon. |
+| PX4 native Zenoh | Two sets of 64 finite IMU readings, interrupted by subscription removal for 0.5 s of host time. On the last run the source advanced from 3,708,000 to 4,048,000 µs across the interruption. One gap, then continuous. Disarmed at both checks. | Live PX4 → router → Lyrical, followed by ordered Dora replay into the Rust pipeline. No live PX4-to-Dora daemon measurement. |
+| Router replacement | Terminated the router, waited 1 s, restarted it, waited 2 s and started a fresh observer. Twice, zero samples arrived during the next 8 s. | Recovery within the deadline failed. Root cause and longer-term recovery are unknown. |
+| Saturation | In-process Zenoh test injected malformed CDR and 64 readings without draining a depth-one queue. One error and 63 evictions, latest retained. Publisher removal gave 30 ms of silence, then a replacement delivered a valid sample. | Independent of the router-restart test. No radio or hardware fault injected. |
+
+The reference needs [Fast DDS 3.6.x and Micro XRCE Agent 3.0.2](https://docs.px4.io/main/en/middleware/uxrce_dds)
+with `CONFIG_UXRCE_DDS_CLIENT_USE_DDS_V3=y`. The upstream default is off.
+The locked Nix packages lack that agent. A future pinned build must
+demonstrate the matching client and agent with the same observer, ROS domain
+and message hash, then exercise agent loss, clock convergence and recovery.
+No fallback to an incompatible agent is configured.
+
+The experiment used Lyrical `rmw_zenoh_cpp` and `zenoh_cpp_vendor` 0.10.9,
+domain 42, TCP loopback port 7447 and sensor-data QoS. The generated
+description and PX4 key for `/fmu/out/sensor_combined` agreed on
+`RIHS01_e8bb561edb3106315085519255a844e4420677c58bb5dece8f7e3005f9e91d4c`.
+The [observer](../tests/px4_observer.py) checks finite acceleration and
+angular rates and preserves boot microseconds. The reported RMW source
+timestamp numerically matched the boot microseconds at the measured endpoints.
+It cannot serve as a synchronized ROS epoch or a one-way latency measurement.
+The [publisher](https://github.com/PX4/PX4-Autopilot/blob/48837227a15fb0e115cdaf6c1315f61d68d02f34/src/modules/zenoh/publishers/zenoh_publisher.cpp)
+uses the PX4 high-resolution clock. Battery temperature was NaN in SIH, so
+the thermal scenario uses its own explicit ROS publisher.
+
+[PX4 documents](https://github.com/PX4/PX4-Autopilot/blob/main/docs/en/simulation/px4_sitl_prebuilt_packages.md)
+missing clock translation for incoming external measurements and limitations
+on multi-vehicle simulation. EKF2 cannot fuse those external vision samples
+as required. Ringil performs no timestamp correction, estimation, command
+injection or workaround. The [upstream Zenoh security warning](https://docs.px4.io/main/en/middleware/zenoh)
+requires isolation because the transport reaches uORB without authentication.
+A domain number alone provides no access control.
+
+## Runtime decisions and engineering audit
+
+The [bridge manifest](../crates/ringil-bridge/Cargo.toml) pins the three
+Galadril crates to [f7a228e1](https://github.com/Aeluin-Technologies/Galadril/tree/f7a228e171809e00965dfffd974b85db341f2195).
+No Galadril code was copied, modified or vendored. Passerelle is pinned to
+`cfec46dac5a36b616da61cd45baeaf5e07b4051e`. Rust 1.99.1, Dora 1.2.0,
+Arrow 59.3.3 and Zenoh 1.10.2 were used for this run. Dora's available
+`ros2-kilted` feature selects its generated compatibility surface. Runtime
+type resolution is against the Lyrical REP-2016 description. Only the
+specific contracts tested here are claimed compatible.
+
+The engineering, ontology, distributed pipelines, observability, security,
+property testing, performance and code quality guidance from Galadril maps
+to these boundaries.
+
+- **Contracts.** The domain accepts finite readings within physical bounds
+  and positive boot stamps. The GOL parser and semantic analyser validate
+  embedded, local, effect-free ontologies. Ringil binds the checked field,
+  operator and constant of each supported derivation once. The exhaustive
+  thermal property test covers 127,316 centidegree values. Changes to
+  predicates change results, and incompatible versions or operators fail.
+  Other entities and constraints describe the contract. They are not all
+  runtime monitors.
+- **Execution.** Each stream reserves 250 millicores and 64 MiB with
+  `vision-orchestration::Supervisor`. A successful ticket completion advances
+  the watermark. These are admission budgets, distinct from systemd limits.
+  ROS supplies the latest reading through a callable input port. Dora
+  delivers timer events and Arrow data. The IMU port accepts a nonzero
+  `ImuStamp` independently of the observer's ROS middleware. A reboot
+  requires a new stream. A duplicate or regressing timestamp cannot reset it.
+  The two local executors specialize GOL derivations. The general Galadril
+  pipeline service and its durable execution, authorization and archive
+  semantics are outside this binary. No Ray runtime or central service is
+  required. No central synchronization is enabled.
+- **Observability.** Dora metadata carries source SHA-256 and event time.
+  The test JSONL format omits custom metadata. The hash identifies source
+  bytes and does not authenticate a publisher. The shared telemetry crate
+  exposes rejection and gap counters, analysis duration and structured
+  events. The bridge enables an exporter when
+  `OTEL_EXPORTER_OTLP_ENDPOINT` is set. End-to-end trace propagation and
+  durable provenance exchange still require integration tests.
+- **Quality.** The locked Nix app checks formatting, Clippy with warnings
+  denied, Rust tests, generated ONNX fixtures, the Jetson feature build
+  check, Python tests and Nix policy assertions. The coverage mode instruments
+  workspace crates with LLVM, walks Rust functions with tree-sitter, counts
+  decisions including fallible propagation, and uses executable lines where
+  branch counts are unavailable. CRAP is `CC + CC² × (1 − coverage)³`.
+  Unmeasured functions and scores above 30 fail the check. The 10–30 band
+  requires review. On ARM64 Darwin, 28 Rust tests passed. LLVM covered
+  1,942 of 2,153 executable lines in crate source trees (90.2%, including
+  inline tests). Of 117 functions, zero were unmapped, 16 scored 10–30,
+  and none exceeded 30. The highest score was 26 for the wire class match.
+  Review priorities include the binary embedding codec and input error
+  handling. Linux-only manual FFmpeg video rendering was not exercised.
+
+### Local latency
+
+Three warm binary invocations with `/usr/bin/time -l target/debug/ringil-bridge --simulate`
+on ARM64 Darwin, unoptimized profile, 300,000 observations each. The loop
+includes input construction and timing, excludes rule compilation and
+percentile sorting, and counts 100,000 observations per state. Percentiles
+time only `Pipeline::process` with timer overhead.
+
+| Run | Loop ms | p50 ns | p95 ns | p99 ns | User s | Peak RSS bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 143.150 | 417 | 458 | 500 | 0.16 | 15,646,720 |
+| 2 | 155.254 | 417 | 459 | 709 | 0.16 | 15,646,720 |
+| 3 | 157.031 | 416 | 1,125 | 1,167 | 0.18 | 15,646,720 |
+
+These measurements exclude transport, camera and GPU latency. The bridge
+uses bounded queues. Arrow serialization, image conversion and inference
+still allocate. No hard real-time guarantee follows from these results.
+
+### Perception
+
+ORT 1.27.1 CPU uses a single process environment through the pinned
+`ort` 2.0.0-rc.15 Rust binding. This prerelease remains a dependency.
+Tests generate constant ONNX graphs, check input layout and letterbox
+projection, reject malformed outputs and preserve a track across two Dora
+frames. The optional worker has room for one waiting image. Embedding
+tests use generated values only. No identity data is transmitted.
+
+The [project YOLO26s release](https://github.com/Aeluin-Technologies/models/releases/tag/yolo26s)
+asset 421788554 was checked against its digest, loaded on CPU and exercised
+with a blank 64×64 RGB frame. No obstacles were emitted. The export declares
+FP32 NCHW 1×3×640×640, end-to-end 1×300×6, COCO labels and AGPL-3.0
+metadata. The former FP16 description was inaccurate. Check license and
+distribution rights independently before installing weights. With an approved
+local copy, run `bash models/setup_models.sh /path/to/yolo26s.onnx models`
+from the repository root and export `MODEL_DIR="$PWD/models"` in the
+development shell. The installer refuses digest mismatch and existing
+destinations. It does not fetch identity models. Actual detector accuracy,
+real embedding models, TensorRT execution and GPU load remain unqualified.
+
+## Flight stack and distribution decisions
+
+| Candidate | Decision and evidence |
+| --- | --- |
+| PX4 and px4_ros2_interface_lib | Keep the PX4 flight stack independent. The [BSD-3-Clause C++ library](https://github.com/Auterion/px4-ros2-interface-lib/blob/main/LICENSE) includes [experimental interfaces](https://docs.px4.io/v1.18/en/ros2/px4_ros2_interface_lib). No control modes are required for an IMU subscription. Lyrical ARM64 build pending. |
+| Aerostack2 and MRS | Do not add a second mission or controller manager. The locked overlay lacks both. [MRS ROS 2](https://github.com/ctu-mrs/mrs_uav_system/tree/ros2) documents Jazzy and ARM64 containers under a [BSD license](https://raw.githubusercontent.com/ctu-mrs/mrs_uav_system/ros2/LICENSE). No Lyrical or Nix build was established. |
+| MAVSDK | [BSD-3-Clause SDK](https://github.com/mavlink/MAVSDK) with [ARM64 Debian builds](https://github.com/mavlink/MAVSDK/releases). Reserve for independent ground diagnostics if required. No MAVLink command path in Ringil analytics. |
+| Isaac ROS | Optional [cuVSLAM replay](../ros2/README.md) only. [5.1](https://nvidia-isaac-ros.github.io/v/release-5.1/releases/index.html) targets Lyrical and JetPack 7.2.1. Check [Orin and storage requirements](https://nvidia-isaac-ros.github.io/v/release-5.1/getting_started/index.html). The [Apache-2.0 wrapper](https://github.com/NVIDIA-ISAAC-ROS/isaac_ros_visual_slam/blob/main/LICENSE) does not grant redistribution rights to all NVIDIA binaries. No GPU validation or Nix package here. |
+| ROS middleware | [rmw_zenoh](https://github.com/ros2/rmw_zenoh) is Apache-2.0. The overlay supplies 0.10.8-r1, while the ARM64 binary trials use 0.10.9. Repeat interoperability on the exact deployment closure. |
+
+The locked [JetPack Nix overlay](https://github.com/anduril/jetpack-nixos)
+resolves Orin to 7.2.2, CUDA 13.2, TensorRT 10.16.1.11 and ONNX Runtime
+1.27.1. JetPack 6.2.3 resolved to TensorRT 10.7.0.23, rejected by Nix
+for [CVE-2026-24188](https://nvidia.custhelp.com/app/answers/detail/a_id/5836).
+No insecure package exception was added. Verify the resolved libraries
+against the [NVIDIA SDK](https://developer.nvidia.com/embedded/jetpack/downloads)
+on a dedicated ARM64 builder. A JetPack version alone does not determine
+the overlay's TensorRT ABI.
+
+## Release gates
+
+1. Evaluate and build all four NixOS closures on ARM64 Linux. Nix 2.35.6
+   on Darwin passed local flake checks, skipping incompatible Linux checks.
+   Forcing `config.system.build.toplevel.drvPath` hit the Lyrical
+   `zenoh-cpp-vendor` import of the zenoh-c Cargo lock at
+   `07b0d432121933cb368528153df000463292635d`, requiring a Linux builder.
+   The CI matrix has not run here. Verify dependency fetches, deployment
+   licenses, ROS type data, daemon startup and systemd limits on that host.
+2. Keep the analytics service disabled at production boot. Its development
+   unit uses a dynamic account, closed devices, loopback access, 256 MiB and
+   50% CPU. WireGuard is optional. Provision administrative keys and a
+   recovery path before installation. The EFI monitor now stops analytics
+   on policy violation. It cannot wipe storage. Check read-only boot updates,
+   secure boot, key handling and recovery separately. No system was activated.
+3. Reproduce both transports on pinned builds with receiver-only policies,
+   authorized source identity, bounded recovery under router or agent loss,
+   clock drift and reboot tests, and live Dora capture. Test isolation from
+   a compromised analytics process and confirm the flight controller
+   remains independent during process failure or saturation.
+4. Require upstream resolution of the EKF2 limitations before considering
+   any affected use. Hardware testing would require separate authorization,
+   a dedicated isolated bench, power and thermal measurements, GPU memory
+   accounting, calibrated sensors and independently reviewed safety limits.

@@ -1,81 +1,49 @@
-# Ringil 🗡️
- 
-[GitHub](https://github.com/RealHinome/Ringil)
+# Ringil
 
-> *"Yet with his last and desperate stroke Fingolfin hewed the foot with Ringil
-> ..."*
+Ringil analyses robotics telemetry locally. The current qualification target
+is a single simulated vehicle. PX4 retains responsibility for flight control
+and failsafes. Ringil has no flight command output in the analytics dataflow.
 
-**Ringil**  is a system of autonomous swarms for objects--drones, submarines,
-etc. Decisions are events recorded and then determined by Galadril, but each
-entity can independently decide to take action to avoid an obstacle.
+## Run locally
 
-> [!CAUTION]
-> This project is still in its early stages.
+Use an ARM64 Darwin or Linux host with Nix flakes. The first run needs access
+to the locked Nix inputs, Cargo registry and Git dependencies. The analytics
+examples then run offline without Galadril services, a broker, Ray or a GPU.
 
-## Targeted architecture
-
-```mermaid
-flowchart TB
-    classDef edge fill:#e1f5fe,stroke:#01579b,stroke-width:2px
-    classDef onboard fill:#fff3e0,stroke:#e65100,stroke-width:2px
-    classDef central fill:#f3e5f5,stroke:#4a148c,stroke-width:2px,stroke-dasharray: 5 5
-    classDef action fill:#ffebee,stroke:#b71c1c,stroke-width:2px
-
-    subgraph Galadril_Environment ["Central Intelligence (The Mirror)"]
-        direction TB
-        G_ESKG[("Galadril ESKG Cluster")]:::central
-        G_Logic["Strategic Foresight / Policy"]:::central
-    end
-
-    subgraph Ringil_Entity ["Ringil Autonomous Node"]
-        direction TB
-        
-        subgraph Perception_Layer ["Sensory Input"]
-            S_Vision["Computer Vision / LiDAR"]:::edge
-            S_Telemetry["Inertial / GPS"]:::edge
-        end
-
-        subgraph Edge_Brain ["Local Autonomy (The Instinct)"]
-            Local_Avoidance{"Obstacle Avoidance Logic"}:::onboard
-            Event_Packer["Event Serializer"]:::onboard
-        end
-
-        subgraph Actuators ["Action"]
-            M_Propulsion["Motor Controllers"]:::action
-        end
-    end
-
-    S_Vision & S_Telemetry --> Local_Avoidance
-    Local_Avoidance --> M_Propulsion
-    
-    Local_Avoidance -. Telemetry_and_Decisions .-> Event_Packer
-    Event_Packer ==>|State_Sync| G_ESKG
-    
-    G_Logic -. Strategic_Objectives .-> Local_Avoidance
-    G_ESKG <--> G_Logic
+```sh
+nix flake check --accept-flake-config
+nix run .#test --accept-flake-config
+target/debug/ringil-bridge --simulate
+work=$(mktemp -d)
+DORA_TEST_WITH_INPUTS="$PWD/crates/ringil-bridge/tests/fixtures/imu.json" \
+DORA_TEST_WRITE_OUTPUTS_TO="$work/imu.jsonl" \
+  target/debug/ringil-bridge --imu
+cat "$work/imu.jsonl"
 ```
 
-### Internal engine
+The [thermal rules](crates/ringil-bridge/ontology/telemetry.gol) classify
+300,000 observations into equal groups. Below −20 °C is cold and 60 °C or
+above is hot. The [IMU rule](crates/ringil-bridge/ontology/imu.gol) emits
+`First`, `Continuous`, then `Gap` for 4,000, 8,000 and 28,000 µs. The
+fixture also injects zero and a duplicate, both rejected. These are
+diagnostics and carry no authority to control the vehicle.
 
-At its core, Ringil is driven by continuous interaction between physics, local
-intent, and collective behavior.
+## Components
 
-$$\dot{p}_i = v_i \quad,\quad \dot{v}_i = u_i + f_i^{env}$$
+- [ringil-bridge](crates/ringil-bridge) uses Galadril's pinned Rust GOL
+  parser, semantic analysis, worker admission and telemetry. The typed
+  observation boundary keeps transport APIs out of the domain.
+- [ringil-perception](crates/ringil-perception) decodes ROS images in
+  Arrow, evaluates an ONNX detector and tracks obstacles. It runs separately
+  from the flight controller. Optional embedding extraction defaults to off.
+- [ringil-communication](crates/ringil-communication) uses versioned
+  Passerelle contracts. Its messaging layer is outside the PX4 experiment.
+- [NixOS profiles](flake.nix) separate development, simulation and
+  production candidates. No production configuration is qualified.
 
-Each node is first and foremost a physical system. Position evolves from
-velocity, and velocity evolves from applied control and environmental
-disturbances (wind, currents, drag, etc.).  
-
-$$u_i = -\nabla \left( \frac{1}{2}k_a \|p_i - p_{goal}\|^2 + \sum_{j}
-    \frac{k_r}{\|p_i - p_j\|^2} \right)$$
-
-This defines how an entity reacts with compromise between:
-* moving toward an objective (attraction),
-* and avoiding others or obstacles (repulsion).
-
-$$\dot{p}_i = \sum_{j \in \mathcal{N}_i} a_{ij}(p_j - p_i)$$
-
-There is no explicit formation controller here.
-Instead, each node continuously adjusts itself relative to its neighbors.
-
-$$x_{t} = x_{t|t-1} + K_t \left(z_t - H x_{t|t-1}\right)$$
+Run `nix run .#test --accept-flake-config -- --coverage` for LLVM line
+coverage and function-level complexity and CRAP checks. Evidence is under
+`target/coverage.*/`. See [qualification](docs/qualification.md) for
+reproducible PX4 and Lyrical scenarios, version pins, known failures and
+hardware release criteria. The [stereo replay](ros2/README.md) requires
+a separate NVIDIA environment.
