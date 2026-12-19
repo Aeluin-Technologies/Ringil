@@ -8,7 +8,7 @@ use dora_node_api::integration_testing::{
     output_channel, setup_integration_testing,
 };
 use dora_ros2_bridge::{
-    dora_message::descriptor::RmwZenohCompatibility,
+    transport::zenoh::compatibility::TypeDescriptionResolver,
     transport::zenoh::{Context, ContextOptions, serialize_cdr},
 };
 use ringil_bridge::ros::TemperatureTopic;
@@ -31,7 +31,22 @@ async fn ros_cdr_over_zenoh_reaches_dora_and_recovers_after_disconnect()
     let node = context
         .create_node(&context.zid(), "1", "/", "/ringil", "test")
         .await?;
-    let topic = TemperatureTopic::new(42, RmwZenohCompatibility::Humble)?;
+    assert!(
+        TemperatureTopic::new(42, &TypeDescriptionResolver::default())
+            .is_err()
+    );
+    let incompatible =
+        TypeDescriptionResolver::from_prefixes([std::path::Path::new(env!(
+            "CARGO_MANIFEST_DIR"
+        ))
+        .join("tests/fixtures/wrong")]);
+    assert!(TemperatureTopic::new(42, &incompatible).is_err());
+    let resolver =
+        TypeDescriptionResolver::from_prefixes([std::path::Path::new(env!(
+            "CARGO_MANIFEST_DIR"
+        ))
+        .join("tests/fixtures")]);
+    let topic = TemperatureTopic::new(42, &resolver)?;
     let sub = topic.subscribe(&node).await?;
     let publisher = topic.publisher(&node).await?;
     publisher.publish_at(&[0; 4], 1).await?;
