@@ -58,22 +58,25 @@ def functions(source, lines):
     return rows
 
 
-def main(report):
-    hits = {Path(path).resolve(): data for path, data in line_counts(report.read_text()).items()}
+def main(lcov):
+    hits = {Path(path).resolve(): data for path, data in line_counts(lcov).items()}
     rows = []
     for path in sorted(Path("crates").glob("*/src/**/*.rs")):
         for row in functions(path.read_bytes(), hits.get(path.resolve(), {})):
             rows.append(dict(path=str(path), **row))
     if not rows or not hits:
         raise ValueError("Missing coverage evidence")
-    report.with_suffix(".json").write_text(json.dumps(rows, indent=2))
+    json.dump(rows, sys.stdout, indent=2)
     missing = sum(r["crap"] is None for r in rows)
     high = [r for r in rows if r["crap"] is not None and r["crap"] > 30]
-    print(f"{len(rows)} functions, {missing} unmapped, {len(high)} above 30")
+    print(f"{len(rows)} functions, {missing} unmapped, {len(high)} above 30", file=sys.stderr)
     for row in high:
-        print(f'{row["path"]}:{row["line"]} {row["name"]} CC={row["complexity"]} CRAP={row["crap"]:.2f}')
+        print(f'{row["path"]}:{row["line"]} {row["name"]} CC={row["complexity"]} CRAP={row["crap"]:.2f}',
+              file=sys.stderr)
     return int(bool(missing or high))
 
 
 if __name__ == "__main__":
-    sys.exit(main(Path(sys.argv[1])))
+    if len(sys.argv) != 1:
+        sys.exit("usage: quality.py < coverage.info > coverage.json")
+    sys.exit(main(sys.stdin.read()))

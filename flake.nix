@@ -194,7 +194,8 @@
             MODEL_DIR=$(mktemp -d "$CARGO_TARGET_DIR/onnx.XXXXXXXX")
             unset RINGIL_TEST_YOLO26S
             export MODEL_DIR
-            python3 -B tools/onnx_fixtures.py "$MODEL_DIR"
+            generator="$PWD/tools/onnx_fixtures.py"
+            (cd "$MODEL_DIR" && python3 -B "$generator")
             cargo clippy --workspace --all-targets --locked --features ringil-perception/onnx-tests -- -D warnings
             cargo check --workspace --locked --features ringil-perception/jetson
             cargo test --workspace --locked --features ringil-perception/onnx-tests

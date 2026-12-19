@@ -30,4 +30,4 @@ done < "$out/objects"
 llvm-cov export -format=lcov -instr-profile="$out/profile" "${objects[@]}" > "$out/coverage.info"
 echo "Coverage evidence in $out"
 python3 -B -m unittest discover -s tools
-python3 -B tools/quality.py "$out/coverage.info"
+python3 -B tools/quality.py < "$out/coverage.info" > "$out/coverage.json"

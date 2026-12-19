@@ -35,14 +35,13 @@ def fixture(path, size, outputs, metadata=None, *, pixel_score=False):
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=9)
     helper.set_model_props(model, metadata or {})
     checker.check_model(model)
-    if path.exists():
-        raise FileExistsError(path)
-    save(model, path)
+    with path.open("xb") as output:
+        save(model, output)
 
 
 def generate(root):
     models = root / "buffalo_s"
-    models.mkdir(parents=True, exist_ok=True)
+    models.mkdir()
     detection = np.array([[[8, 8, 56, 56, 0.5, 0]]], dtype=np.float32)
     fixture(root / "yolo26s.onnx", 64, [detection], {
         "task": "detect", "stride": "32", "imgsz": "[64, 64]", "batch": "1",
@@ -67,4 +66,6 @@ def generate(root):
 
 
 if __name__ == "__main__":
-    generate(Path(sys.argv[1]))
+    if len(sys.argv) != 1:
+        sys.exit("usage: onnx_fixtures.py (in an empty fixture directory)")
+    generate(Path.cwd())

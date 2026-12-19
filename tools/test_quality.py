@@ -1,10 +1,38 @@
 """Contract checks for source-mapped metrics."""
 
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
 from quality import functions, line_counts
 
 
 class Metrics(unittest.TestCase):
+    def test_quality_report_uses_streams_and_fails_for_unmeasured_functions(self):
+        source = Path("crates/ringil-core/src/application.rs").resolve()
+        result = subprocess.run(
+            [sys.executable, "-B", "tools/quality.py"],
+            input=f"SF:{source}\nDA:1,1\nend_of_record\n", text=True, capture_output=True,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unmapped", result.stderr)
+        self.assertTrue(any(row["crap"] is None for row in json.loads(result.stdout)))
+
+    def test_generators_cannot_be_redirected_by_path_arguments(self):
+        with tempfile.TemporaryDirectory() as work:
+            for name in ("quality.py", "onnx_fixtures.py"):
+                with self.subTest(script=name):
+                    target = Path(work) / "unexpected"
+                    result = subprocess.run(
+                        [sys.executable, "-B", str(Path("tools", name).resolve()), str(target)],
+                        cwd=work, input="", text=True, capture_output=True,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("usage:", result.stderr)
+                    self.assertFalse(target.exists())
+
     def test_decisions_and_unmapped_functions(self):
         src = b"""fn decide(a: bool, b: bool) {
     if a && b { work(); }
