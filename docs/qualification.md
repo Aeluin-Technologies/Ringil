@@ -16,6 +16,7 @@ scripts share a staging archive so run them sequentially.
 export RINGIL_ROS_CACHE="$(mktemp -d)"
 python3 -B tests/sitl.py
 python3 -B tests/lyrical.py
+python3 -B tests/lyrical.py --combined
 RINGIL_TRACE_LYRICAL=1 nix run .#test --accept-flake-config
 python3 -B tests/live.py
 nix run .#test --accept-flake-config -- --trace-sih
@@ -112,6 +113,63 @@ Dora outputs include the constraint's `SymbolRef` in `constraint_owner`
 and the measured `queue_age_ns`. The Dora JSONL recorder omits metadata,
 so this experiment verifies output states and OTLP measurements only.
 
+### Two-stream admission
+
+`ringil-bridge --combined` admits both the thermal and inertial contracts
+before starting the Dora loop. The [controller](../crates/ringil-core/src/application.rs)
+owns the Galadril supervisor and the two private worker identities.
+Each worker reserves 250 millicores and 64 MiB from a common 500 millicore,
+128 MiB controller budget. This is a logical simulation budget for these
+two in-process workers. There is no global accounting across processes,
+inference workers or operating system services. No production service
+was switched to this mode.
+
+A reservation precedes synchronous compilation. If compilation fails,
+the controller retires that generation and confirms it stopped before
+reuse. A successful worker remains reserved until the controller exits.
+A second admission of the same stream fails without resetting its clock.
+Tests reject a second worker at 499 millicores or 128 MiB less one byte
+and confirm that the first worker still accepts samples. Each sample
+settles its own ticket, including on contract rejection. A rejected IMU
+observation leaves the thermal watermark intact and cannot conceal a gap.
+
+In the combined Lyrical test, three real Float64 publishers run alongside
+six synthetic SensorCombined inputs from the [Dora fixture](../crates/ringil-bridge/tests/fixtures/imu.json).
+The schedule interleaves them with 300 timer events over 15 seconds.
+Only the Dora event offsets change. The sensor timestamps are preserved.
+The local OTLP test observed 30 thermal outputs with queue ages between
+0.093 and 51.113 ms. The IMU produced First, Continuous and Gap.
+The collector checked six IMU spans, three rejected samples, a clipped
+reading, one gap and one malformed trace carrier. The separate process
+test verifies that IMU processing continues without a thermal publisher.
+This test uses Dora's integration harness. The real PX4 trial below runs
+with the IMU input alone.
+
+The [offline replay](../crates/ringil-core/src/simulation.rs) advances
+20 minutes of sensor time without sleeping. It schedules thermal samples
+at 20 Hz and IMU samples at 250 Hz, omitting the last four IMU packets
+of each second. Across 295,200 accepted IMU samples, 1,199 gaps are
+observable because the final outage has no following sample. All 24,000
+thermal observations arrived, with 8,000 in each class. The test verifies
+the exact counts on every run. Each loop allocates the timing buffers
+before starting the clock and sorts after stopping it.
+
+```sh
+cargo test --workspace --locked --offline --test stream shared_runtime -- --nocapture
+```
+
+Three unoptimized ARM64 Darwin runs of the resulting test executable
+under `/usr/bin/time -l` measured the following per-call latencies in
+microseconds. The columns give p50, p95 and p99. Peak RSS covers the test
+process including timing buffers. These measurements exclude middleware,
+CPU quota enforcement and scheduling at real sensor rates.
+
+| Loop (s) | Thermal (µs) | IMU (µs) | User CPU (s) | Peak RSS (bytes) |
+| ---: | --- | --- | ---: | ---: |
+| 2.029 | 3.334 / 3.666 / 4.708 | 6.375 / 6.916 / 8.958 | 2.05 | 15,761,408 |
+| 2.056 | 3.334 / 3.625 / 4.750 | 6.375 / 6.833 / 9.042 | 2.06 | 15,794,176 |
+| 2.032 | 3.334 / 3.583 / 4.709 | 6.375 / 6.792 / 8.959 | 2.04 | 15,745,024 |
+
 ### Live IMU and Dora
 
 The live test uses the [local daemon](https://dora-rs.ai/dora/operations/cli)
@@ -152,6 +210,7 @@ with identity checks verified that every source trace ID was distinct.
 | Nix with full IMU samples and two GOL contracts | 0.889 | 1.641 | 3.853 |
 | Full IMU and OTLP with a subsequent Fast DDS codec check | 0.865 | 2.154 | 3.371 |
 | Full IMU after sharing loopback OTLP setup with Lyrical | 0.793 | 6.343 | 8.805 |
+| IMU alone after controller and event loop consolidation | 0.896 | 1.873 | 3.213 |
 
 Scheduling varied between trials. Their difference does not isolate exporter cost.
 
@@ -217,9 +276,13 @@ This digest is trial-specific. A combined OTLP trial from 2,608,000 to
 3,456,000 µs verified 128 samples with the same two codecs, one GOL
 gap and 384 linked spans. Its ordered SHA-256 was
 `e0fcb71fd0de953cc7371a20128c83d37b6855d74d9f7e34ef1df7eddd061065`.
-The last repeat covered boot times from 1,988,000 to 2,836,000 µs with
+The repeat with shared OTLP setup covered boot times from 1,988,000 to 2,836,000 µs with
 no raw RMW timestamp differences and ordered digest
 `c218caf06c4ada46700b3ed8038a4b8f34f09a7962ca3f31d598540ac449c451`.
+With the consolidated controller the IMU-only run covered 3,436,000 to
+4,288,000 µs, again with 128 identical raw timestamp pairs, a single gap
+and ordered digest
+`6d94c1ec41f50d2e4378ee113199eeccb2c837db999031c29deead115077b3ac`.
 No DDS publisher or participant is required
 for the codec check. Discovery, reliability, delivery via an XRCE agent
 and time synchronization are separate gates.
@@ -304,9 +367,10 @@ to these boundaries.
   predicates change results, and incompatible versions or operators fail.
   Other entities and constraints describe the contract. They are not all
   runtime monitors.
-- **Execution.** Each thermal or IMU stream reserves 250 millicores and 64 MiB with
-  `vision-orchestration::Supervisor`. Every settled ticket releases the
-  worker. Only a validated result advances the watermark. These are admission budgets, distinct from systemd limits.
+- **Execution.** The bridge uses a single
+  `vision-orchestration::Supervisor` for [both streams](#two-stream-admission).
+  Every settled ticket returns its worker to idle. Only a validated result
+  advances the corresponding watermark.
   ROS supplies the latest reading through a callable input port. Dora
   delivers timer events and Arrow data. The IMU port accepts a typed
   `ImuSample` independently of the observer's ROS middleware. A reboot
@@ -341,9 +405,9 @@ to these boundaries.
   decisions including fallible propagation, and uses executable lines where
   branch counts are unavailable. CRAP is `CC + CC² × (1 − coverage)³`.
   Unmeasured functions and scores above 30 fail the check. The 10–30 band
-  requires review. On ARM64 Darwin, 55 Rust tests and 28 Python tests passed.
-  LLVM covered 3,216 of 3,441 executable lines in crate source trees (93.5%,
-  including inline tests and excluding examples). Of 196 functions, zero were unmapped, 16 scored 10–30,
+  requires review. On ARM64 Darwin, 60 Rust tests and 29 Python tests passed.
+  LLVM covered 3,385 of 3,615 executable lines in crate source trees (93.6%,
+  including inline tests and excluding examples). Of 202 functions, zero were unmapped, 17 scored 10–30,
   and none exceeded 30. The highest score was 26 for the wire class match.
   Review priorities include the binary embedding codec and input error
   handling.
@@ -354,17 +418,18 @@ Three binary invocations with `/usr/bin/time -l target/debug/ringil-bridge --sim
 on ARM64 Darwin, unoptimized profile, 300,000 observations each. The loop
 includes input construction and timing, excludes rule compilation and
 percentile sorting, and counts 100,000 observations per state. Percentiles
-time only `Pipeline::process` with timer overhead.
+time only `Pipeline::process_thermal` with timer overhead.
 
 | Run | Loop ms | p50 ns | p95 ns | p99 ns | User s | Peak RSS bytes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 992.733 | 3,208 | 3,334 | 4,042 | 1.01 | 16,400,384 |
-| 2 | 984.973 | 3,208 | 3,292 | 3,375 | 1.00 | 16,400,384 |
-| 3 | 987.514 | 3,208 | 3,375 | 3,500 | 1.01 | 16,416,768 |
+| 1 | 995.330 | 3,208 | 3,375 | 4,250 | 1.02 | 16,482,304 |
+| 2 | 1,021.126 | 3,209 | 3,458 | 4,666 | 1.04 | 16,465,920 |
+| 3 | 1,021.590 | 3,250 | 3,458 | 4,541 | 1.04 | 16,449,536 |
 
-The earlier measurement with just the Observation predicates was 2,667 ns
-at p50. These runs also check the operational invariant with zero simulated
-queue delay. The separate live ROS experiment measures actual queue delays.
+Before consolidation, the same thermal rules took 3,208 ns at p50 on
+three runs. Both sets of runs check the operational invariant with zero
+simulated queue delay. The separate live ROS experiment measures actual
+queue delays.
 
 These measurements exclude transport, camera and GPU latency. The bridge
 uses bounded queues. Arrow output serialization and inference still

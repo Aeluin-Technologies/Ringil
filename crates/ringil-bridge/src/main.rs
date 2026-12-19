@@ -8,21 +8,25 @@ use ringil_dora::telemetry::with_telemetry;
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let imu = match (args.next().as_deref(), args.next()) {
-        (None, None) => false,
-        (Some("--imu"), None) => true,
+    match (args.next().as_deref(), args.next()) {
+        (None, None) => {
+            with_telemetry("ringil-bridge", |runtime| run(runtime, false))
+        },
+        (Some("--combined"), None) => {
+            with_telemetry("ringil-bridge", |runtime| run(runtime, true))
+        },
+        (Some("--imu"), None) => {
+            with_telemetry("ringil-bridge", |_| dora::run(dora::Inputs::Imu))
+        },
         (Some("--simulate"), None) => {
             println!("{:?}", ringil_core::simulation::measure(300_000)?);
-            return Ok(());
+            Ok(())
         },
-        _ => anyhow::bail!("expected --simulate or --imu"),
-    };
-    with_telemetry("ringil-bridge", |runtime| {
-        if imu { dora::run_imu() } else { run(runtime) }
-    })
+        _ => anyhow::bail!("expected --simulate, --combined or --imu"),
+    }
 }
 
-fn run(runtime: &tokio::runtime::Runtime) -> Result<()> {
+fn run(runtime: &tokio::runtime::Runtime, combined: bool) -> Result<()> {
     let config_uri = std::env::var("ZENOH_SESSION_CONFIG_URI")
         .context("missing Zenoh session policy")?;
     let domain_id = std::env::var("ROS_DOMAIN_ID")?.parse::<u16>()?.into();
@@ -42,5 +46,10 @@ fn run(runtime: &tokio::runtime::Runtime) -> Result<()> {
         "analysis",
     ))?;
     let subscription = runtime.block_on(topic.subscribe(&node))?;
-    dora::run(|| subscription.latest())
+    let mut latest = || subscription.latest();
+    dora::run(if combined {
+        dora::Inputs::Combined(&mut latest)
+    } else {
+        dora::Inputs::Thermal(&mut latest)
+    })
 }

@@ -147,10 +147,12 @@ async fn ros_cdr_over_zenoh_reaches_dora_and_recovers_after_disconnect()
             TestingOptions::default(),
         );
         let mut queued = Some(stale);
-        ringil_bridge::dora::run(|| match queued.take() {
-            Some(sample) => Ok(Some(sample)),
-            None => sub.latest(),
-        })?;
+        ringil_bridge::dora::run(ringil_bridge::dora::Inputs::Thermal(
+            &mut || match queued.take() {
+                Some(sample) => Ok(Some(sample)),
+                None => sub.latest(),
+            },
+        ))?;
         Ok(rx)
     })
     .await??;

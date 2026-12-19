@@ -33,3 +33,21 @@ class Lyrical(unittest.TestCase):
         for port in (0, 65536, -1, "1@example.com", True):
             with self.assertRaises(ValueError):
                 local_telemetry(port)
+
+    def test_combined_observer_checks_both_streams_without_confusing_clocks(self):
+        from lyrical import combined_inputs, verify_combined
+        events = combined_inputs()["events"]
+        self.assertEqual(len([e for e in events if e.get("id") == "tick"]), 300)
+        self.assertEqual(len([e for e in events if e.get("id") == "sensor_combined_cdr"]), 6)
+        self.assertEqual(events[-1]["type"], "Stop")
+        offsets = [e["time_offset_secs"] for e in events]
+        self.assertTrue(all(b > a for a, b in zip(offsets, offsets[1:])))
+        thermal = [dict(id="thermal_state", data=[state])
+                   for state in ("Cold", "Nominal", "Hot") for _ in range(10)]
+        imu = [dict(id="continuity", data=[state]) for state in ("First", "Continuous", "Gap")]
+        rows = [*thermal[:5], *imu[:2], *thermal[5:], imu[2]]
+        verify_combined(rows)
+        for bad in (rows[:-1], rows[1:], [*rows, imu[0]], [*rows, dict(id="other", data=["Gap"])],
+                    [*thermal, *imu[::-1]]):
+            with self.assertRaises(ValueError):
+                verify_combined(bad)

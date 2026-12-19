@@ -1,5 +1,6 @@
 """Receive isolated Lyrical telemetry across independent ROS processes."""
 
+import argparse
 from contextlib import contextmanager
 import hashlib
 import json
@@ -108,7 +109,39 @@ def isolated_ros(archive):
         subprocess.run(["docker", "stop", "-t", "1", container], check=True, timeout=10)
 
 
-def replay(container, directory, binary):
+def thermal_inputs():
+    return {
+        "id": "analysis", "outputs": ["thermal_state"],
+        "events": [dict(type="Input", id="tick", time_offset_secs=i / 20)
+                   for i in range(300)] + [dict(type="Stop", time_offset_secs=15)],
+    }
+
+
+def combined_inputs():
+    """Interleave IMU fixtures with thermal ticks without rewriting either sensor clock."""
+    inputs = thermal_inputs()
+    inputs["outputs"].append("continuity")
+    fixture = Path("crates/ringil-bridge/tests/fixtures/imu.json")
+    imu = json.loads(fixture.read_text())["events"]
+    offsets = (0.125, 1.125, 2.125, 3.125, 4.125, 5.125)
+    frames = [event for event in imu if event["type"] == "Input"]
+    if len(frames) != len(offsets):
+        raise ValueError("Unexpected IMU fixture length")
+    for event, offset in zip(frames, offsets):
+        inputs["events"].append(dict(event, time_offset_secs=offset))
+    inputs["events"].sort(key=lambda event: event["time_offset_secs"])
+    return inputs
+
+
+def verify_combined(outputs):
+    verify([row for row in outputs if row.get("id") != "continuity"])
+    imu = [row["data"] for row in outputs if row.get("id") == "continuity"]
+    if imu != [["First"], ["Continuous"], ["Gap"]]:
+        raise ValueError(f"Unexpected concurrent IMU sequence {imu}")
+    logging.info("Combined IMU replay produced First, Continuous, Gap")
+
+
+def replay(container, directory, binary, *, combined):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
@@ -121,18 +154,15 @@ def replay(container, directory, binary):
             "scouting": {"multicast": {"enabled": False}, "gossip": {"enabled": False}},
         }))
         ticks = directory / "ticks.json"
-        ticks.write_text(json.dumps({
-            "id": "analysis", "outputs": ["thermal_state"],
-            "events": [dict(type="Input", id="tick", time_offset_secs=i / 20)
-                       for i in range(300)] + [dict(type="Stop", time_offset_secs=15)],
-        }))
+        ticks.write_text(json.dumps(combined_inputs() if combined else thermal_inputs()))
         output = directory / "outputs.jsonl"
         env = dict(ROS_DOMAIN_ID="42", ZENOH_SESSION_CONFIG_URI=str(session),
                    AMENT_PREFIX_PATH=str(Path("crates/ringil-bridge/tests/fixtures").resolve()),
                    DORA_TEST_WITH_INPUTS=str(ticks), DORA_TEST_WRITE_OUTPUTS_TO=str(output))
         collector = os.environ.get("RINGIL_LYRICAL_OTLP_PORT")
         env.update(local_telemetry(int(collector) if collector is not None else None))
-        bridge = subprocess.Popen([binary], env=env)
+        command = [binary, "--combined"] if combined else [binary]
+        bridge = subprocess.Popen(command, env=env)
         try:
             channel, _ = listener.accept()
             with channel, subprocess.Popen(
@@ -144,7 +174,8 @@ def replay(container, directory, binary):
                                    check=True, timeout=14, stdout=subprocess.DEVNULL)
                     if bridge.wait(timeout=18):
                         raise RuntimeError("Bridge exited unsuccessfully")
-                    verify([json.loads(line) for line in output.read_text().splitlines()])
+                    validate = verify_combined if combined else verify
+                    validate([json.loads(line) for line in output.read_text().splitlines()])
                 finally:
                     relay.terminate()
         finally:
@@ -154,9 +185,13 @@ def replay(container, directory, binary):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--combined", action="store_true", help="Interleave the offline IMU fixture")
+    args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         cache = Path(os.environ.get("RINGIL_ROS_CACHE", work))
         with isolated_ros(packages(cache)) as ros:
-            replay(ros, root, os.environ.get("RINGIL_BRIDGE", "target/debug/ringil-bridge"))
+            replay(ros, root, os.environ.get("RINGIL_BRIDGE", "target/debug/ringil-bridge"),
+                   combined=args.combined)

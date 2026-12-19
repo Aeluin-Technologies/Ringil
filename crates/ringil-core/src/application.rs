@@ -1,145 +1,183 @@
+//! One synchronous Galadril controller per analytics process.
+
 use std::num::NonZeroUsize;
 
 use crate::{
     Event, ImuEvent, ImuSample, Reading,
     gol::{IMU_SOURCE, ImuRules, Rules, SOURCE},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
+use galadril_ontology::SymbolRef;
 use sha2::{Digest, Sha256};
 use vision_orchestration::{
     model::{Affinity, Requirements, ResourceVector, WorkerId},
     supervisor::Supervisor,
 };
 
-/// Each instance owns one sensor stream and its own replay watermark.
+/// An admitted stream owns its replay fence until the whole runtime stops.
+/// No external caller can replace a worker or present a foreign ticket.
 pub struct Pipeline {
-    stream: Stream,
-    rules: Rules,
-}
-
-pub struct ImuPipeline {
-    stream: Stream,
-    rules: ImuRules,
-}
-
-struct Stream {
     supervisor: Supervisor,
+    thermal: Option<Stream<Rules>>,
+    imu: Option<Stream<ImuRules>>,
+}
+
+pub struct ThermalContract<'a> {
+    pub observation: &'a SymbolRef,
+    pub constraint: &'a SymbolRef,
+    pub source_hash: &'a str,
+}
+
+pub struct ImuContract<'a> {
+    pub interval: &'a SymbolRef,
+    pub sample: &'a SymbolRef,
+    pub source_hash: &'a str,
+}
+
+struct Stream<R> {
     worker: WorkerId,
     watermark: u64,
+    rules: R,
+    digest: [u8; 32],
     source_hash: String,
 }
 
-impl Stream {
+impl<R> Stream<R> {
     fn admit(
-        capacity: ResourceVector,
+        supervisor: &mut Supervisor,
         kind: &'static str,
-        digest: [u8; 32],
+        source: &str,
+        compile: impl FnOnce(&str) -> Result<R>,
     ) -> Result<Self> {
-        let mut supervisor =
-            Supervisor::new(capacity, capacity, NonZeroUsize::MIN);
+        let digest = Sha256::digest(source.as_bytes()).into();
         let source_hash = crate::source_hash(digest)?;
-        let binding = format!("{kind}-{source_hash}");
         let affinity = Affinity::new(
             "local".try_into()?,
-            binding.try_into()?,
+            format!("{kind}-{source_hash}").try_into()?,
             "cpu".try_into()?,
             kind.try_into()?,
         );
         let worker = supervisor
             .reserve(affinity, Requirements::try_from(Pipeline::BUDGET)?)?;
+        let rules = match compile(source) {
+            Ok(rules) => rules,
+            Err(error) => {
+                // Compilation is synchronous. No task or device may survive a
+                // rejected contract, so its reservation can be returned here.
+                supervisor.retire(worker)?;
+                supervisor.confirm_terminated(worker)?;
+                tracing::warn!(kind, "rejected local GOL contract");
+                return Err(error);
+            },
+        };
         supervisor.mark_ready(worker)?;
-        tracing::info!(kind, "admitted local analysis");
+        tracing::info!(kind, %source_hash, "admitted local analysis");
         Ok(Self {
-            supervisor,
             worker,
-            source_hash,
             watermark: 0,
+            rules,
+            digest,
+            source_hash,
         })
     }
 
     fn evaluate<T>(
         &mut self,
+        supervisor: &mut Supervisor,
         time: u64,
-        apply: impl FnOnce(Option<u64>) -> Result<T>,
+        apply: impl FnOnce(&R, Option<u64>) -> Result<T>,
     ) -> Result<T> {
         ensure!(time > self.watermark, "stale or duplicate reading");
-        let ticket = self.supervisor.begin(self.worker)?;
-        let result =
-            apply((self.watermark != 0).then_some(time - self.watermark));
-        ensure!(self.supervisor.finish(ticket)?, "result fenced");
+        let ticket = supervisor.begin(self.worker)?;
+        let elapsed = (self.watermark != 0).then_some(time - self.watermark);
+        let result = apply(&self.rules, elapsed);
+        ensure!(supervisor.finish(ticket)?, "result fenced");
         let accepted = result?;
         self.watermark = time;
         Ok(accepted)
     }
 }
 
-impl ImuPipeline {
-    pub fn owner(&self) -> &galadril_ontology::SymbolRef {
-        self.rules.checks.owner()
-    }
-
-    pub fn source_hash(&self) -> &str {
-        &self.stream.source_hash
-    }
-
-    pub fn sample_owner(&self) -> &galadril_ontology::SymbolRef {
-        self.rules.sample_checks.owner()
-    }
-
-    /// Settle both contracts together so a rejected vector cannot hide a gap.
-    pub fn process(&mut self, sample: ImuSample) -> Result<ImuEvent> {
-        self.stream.evaluate(sample.stamp.boot_us(), |elapsed| {
-            Ok(ImuEvent {
-                clipped: self.rules.clipped(&sample)?,
-                continuity: self.rules.continuity(sample.stamp, elapsed)?,
-                sample,
-            })
-        })
-    }
-}
-
 impl Pipeline {
     pub const BUDGET: ResourceVector =
         ResourceVector::new(250, 64 << 20, 0, 0);
+    pub const COMBINED_BUDGET: ResourceVector =
+        ResourceVector::new(500, 128 << 20, 0, 0);
 
-    pub fn start(capacity: ResourceVector) -> Result<Self> {
-        let rules = Rules::compile(SOURCE)?;
-        Ok(Self {
-            stream: Stream::admit(capacity, "thermal", rules.digest)?,
-            rules,
+    pub fn new(capacity: ResourceVector) -> Self {
+        let workers = NonZeroUsize::MIN.saturating_add(1);
+        Self {
+            supervisor: Supervisor::new(capacity, capacity, workers),
+            thermal: None,
+            imu: None,
+        }
+    }
+
+    pub fn admit_thermal(&mut self) -> Result<ThermalContract<'_>> {
+        self.load_thermal(SOURCE)
+    }
+
+    fn load_thermal(&mut self, source: &str) -> Result<ThermalContract<'_>> {
+        ensure!(self.thermal.is_none(), "thermal stream already admitted");
+        let stream = self.thermal.insert(Stream::admit(
+            &mut self.supervisor,
+            "thermal",
+            source,
+            Rules::compile,
+        )?);
+        Ok(ThermalContract {
+            observation: stream.rules.checks.owner(),
+            constraint: stream.rules.ingress.owner(),
+            source_hash: &stream.source_hash,
         })
     }
 
-    pub fn start_imu(capacity: ResourceVector) -> Result<ImuPipeline> {
-        let rules = ImuRules::compile(IMU_SOURCE)?;
-        let digest = Sha256::digest(IMU_SOURCE.as_bytes()).into();
-        Ok(ImuPipeline {
-            stream: Stream::admit(capacity, "imu", digest)?,
-            rules,
+    pub fn admit_imu(&mut self) -> Result<ImuContract<'_>> {
+        ensure!(self.imu.is_none(), "IMU stream already admitted");
+        let stream = self.imu.insert(Stream::admit(
+            &mut self.supervisor,
+            "imu",
+            IMU_SOURCE,
+            ImuRules::compile,
+        )?);
+        Ok(ImuContract {
+            interval: stream.rules.checks.owner(),
+            sample: stream.rules.sample_checks.owner(),
+            source_hash: &stream.source_hash,
         })
     }
 
-    pub fn owner(&self) -> &galadril_ontology::SymbolRef {
-        self.rules.checks.owner()
-    }
-
-    pub fn source_hash(&self) -> &str {
-        &self.stream.source_hash
-    }
-
-    pub fn ingress_owner(&self) -> &galadril_ontology::SymbolRef {
-        self.rules.ingress.owner()
-    }
-
-    pub fn process(&mut self, reading: Reading) -> Result<Event> {
-        let state = self.stream.evaluate(reading.timestamp_ns(), |_| {
-            self.rules.classify(reading)
-        })?;
+    pub fn process_thermal(&mut self, reading: Reading) -> Result<Event> {
+        let stream = self
+            .thermal
+            .as_mut()
+            .context("thermal stream unavailable")?;
+        let state = stream.evaluate(
+            &mut self.supervisor,
+            reading.timestamp_ns(),
+            |rules, _| rules.classify(reading),
+        )?;
         Ok(Event {
             reading,
             state,
-            source_sha256: self.rules.digest,
+            source_sha256: stream.digest,
         })
+    }
+
+    /// Settle both contracts together so a rejected vector cannot hide a gap.
+    pub fn process_imu(&mut self, sample: ImuSample) -> Result<ImuEvent> {
+        let stream = self.imu.as_mut().context("IMU stream unavailable")?;
+        stream.evaluate(
+            &mut self.supervisor,
+            sample.stamp.boot_us(),
+            |rules, elapsed| {
+                Ok(ImuEvent {
+                    clipped: rules.clipped(&sample)?,
+                    continuity: rules.continuity(sample.stamp, elapsed)?,
+                    sample,
+                })
+            },
+        )
     }
 }
 
@@ -147,19 +185,50 @@ impl Pipeline {
 fn rejected_fact_releases_worker_and_preserves_watermark() -> Result<()> {
     use std::time::Duration;
     let source = SOURCE.replace("derive BelowRange", "invariant SensorCeiling on Observation { millicelsius <= 52000 } derive BelowRange");
-    let rules = Rules::compile(&source)?;
-    let mut pipeline = Pipeline {
-        stream: Stream::admit(Pipeline::BUDGET, "thermal", rules.digest)?,
-        rules,
-    };
-    pipeline.process(Reading::new(1, 21.0, Duration::ZERO)?)?;
+    let mut pipeline = Pipeline::new(Pipeline::BUDGET);
+    pipeline.load_thermal(&source)?;
+    pipeline.process_thermal(Reading::new(1, 21.0, Duration::ZERO)?)?;
     assert!(
         pipeline
-            .process(Reading::new(3, 53.0, Duration::ZERO)?)
+            .process_thermal(Reading::new(3, 53.0, Duration::ZERO)?)
             .is_err()
     );
     let corrected = Reading::new(2, 52.0, Duration::ZERO)?;
-    assert_eq!(pipeline.process(corrected)?.reading, corrected);
-    assert!(pipeline.process(corrected).is_err());
+    assert_eq!(pipeline.process_thermal(corrected)?.reading, corrected);
+    assert!(pipeline.process_thermal(corrected).is_err());
+    Ok(())
+}
+
+#[test]
+fn one_owner_enforces_total_capacity_before_loading_a_second_worker()
+-> Result<()> {
+    use vision_orchestration::supervisor::LifecycleError;
+    for limit in [
+        ResourceVector::new(499, 128 << 20, 0, 0),
+        ResourceVector::new(500, (128 << 20) - 1, 0, 0),
+    ] {
+        let mut runtime = Pipeline::new(limit);
+        runtime.admit_thermal()?;
+        let err = runtime
+            .admit_imu()
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("overcommitted"))?;
+        assert!(matches!(
+            err.downcast_ref::<LifecycleError>(),
+            Some(LifecycleError::TenantBudget | LifecycleError::GlobalBudget)
+        ));
+        assert!(runtime.admit_thermal().is_err());
+        let reading = Reading::new(1, 21.0, std::time::Duration::ZERO)?;
+        assert_eq!(runtime.process_thermal(reading)?.reading, reading);
+    }
+    Ok(())
+}
+
+#[test]
+fn failed_compilation_releases_only_the_unstarted_worker() -> Result<()> {
+    let mut pipeline = Pipeline::new(Pipeline::BUDGET);
+    assert!(pipeline.load_thermal("invalid GOL").is_err());
+    pipeline.admit_thermal()?;
+    assert!(pipeline.admit_imu().is_err());
     Ok(())
 }

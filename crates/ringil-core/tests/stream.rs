@@ -6,12 +6,17 @@ use vision_orchestration::model::ResourceVector;
 
 #[test]
 fn rejects_empty_capacity_before_consuming_samples() {
-    assert!(Pipeline::start(ResourceVector::new(0, 0, 0, 0)).is_err());
+    assert!(
+        Pipeline::new(ResourceVector::new(0, 0, 0, 0))
+            .admit_thermal()
+            .is_err()
+    );
 }
 
 #[test]
 fn gol_classifies_boundaries_and_fences_replay() -> anyhow::Result<()> {
-    let mut pipeline = Pipeline::start(Pipeline::BUDGET)?;
+    let mut pipeline = Pipeline::new(Pipeline::BUDGET);
+    pipeline.admit_thermal()?;
     for (time, celsius, expected) in [
         (1, -20.01, State::Cold),
         (2, -20.0, State::Nominal),
@@ -19,14 +24,14 @@ fn gol_classifies_boundaries_and_fences_replay() -> anyhow::Result<()> {
         (4, 60.0, State::Hot),
     ] {
         let reading = Reading::new(time, celsius, Duration::ZERO)?;
-        let event = pipeline.process(reading)?;
+        let event = pipeline.process_thermal(reading)?;
         assert_eq!(event.state, expected);
         assert_eq!(event.reading, reading);
-        assert!(pipeline.process(reading).is_err());
+        assert!(pipeline.process_thermal(reading).is_err());
     }
     assert!(
         pipeline
-            .process(Reading::new(2, 0.0, Duration::ZERO)?)
+            .process_thermal(Reading::new(2, 0.0, Duration::ZERO)?)
             .is_err()
     );
     Ok(())
@@ -52,7 +57,8 @@ fn saturation_workload_is_reproducible() -> anyhow::Result<()> {
 #[test]
 fn classification_is_monotone_across_the_sensor_domain() -> anyhow::Result<()>
 {
-    let mut pipeline = Pipeline::start(Pipeline::BUDGET)?;
+    let mut pipeline = Pipeline::new(Pipeline::BUDGET);
+    pipeline.admit_thermal()?;
     let mut previous = 0;
     for (index, centi) in (-27_315..=100_000).enumerate() {
         let reading = Reading::new(
@@ -61,7 +67,7 @@ fn classification_is_monotone_across_the_sensor_domain() -> anyhow::Result<()>
             Duration::ZERO,
         )?;
         assert_eq!(reading.millicelsius(), centi * 10);
-        let rank = match pipeline.process(reading)?.state {
+        let rank = match pipeline.process_thermal(reading)?.state {
             State::Cold => 0,
             State::Nominal => 1,
             State::Hot => 2,
@@ -91,20 +97,21 @@ fn synchronized(time: u64) -> anyhow::Result<ImuSample> {
 
 #[test]
 fn imu_clock_is_monotone_and_separate_from_wall_time() -> anyhow::Result<()> {
-    let mut pipeline = Pipeline::start_imu(Pipeline::BUDGET)?;
+    let mut pipeline = Pipeline::new(Pipeline::BUDGET);
+    pipeline.admit_imu()?;
     assert!(ImuStamp::new(0).is_err());
     assert_eq!(
-        pipeline.process(synchronized(4_000)?)?.continuity,
+        pipeline.process_imu(synchronized(4_000)?)?.continuity,
         Continuity::First
     );
     assert_eq!(
-        pipeline.process(synchronized(23_999)?)?.continuity,
+        pipeline.process_imu(synchronized(23_999)?)?.continuity,
         Continuity::Continuous
     );
-    assert!(pipeline.process(synchronized(23_999)?).is_err());
-    assert!(pipeline.process(synchronized(1)?).is_err());
+    assert!(pipeline.process_imu(synchronized(23_999)?).is_err());
+    assert!(pipeline.process_imu(synchronized(1)?).is_err());
     assert_eq!(
-        pipeline.process(synchronized(43_999)?)?.continuity,
+        pipeline.process_imu(synchronized(43_999)?)?.continuity,
         Continuity::Gap
     );
     Ok(())
@@ -112,13 +119,14 @@ fn imu_clock_is_monotone_and_separate_from_wall_time() -> anyhow::Result<()> {
 
 #[test]
 fn imu_intervals_keep_the_full_boot_domain() -> anyhow::Result<()> {
-    let mut pipeline = Pipeline::start_imu(Pipeline::BUDGET)?;
+    let mut pipeline = Pipeline::new(Pipeline::BUDGET);
+    pipeline.admit_imu()?;
     assert_eq!(
-        pipeline.process(synchronized(1)?)?.continuity,
+        pipeline.process_imu(synchronized(1)?)?.continuity,
         Continuity::First
     );
     assert_eq!(
-        pipeline.process(synchronized(u64::MAX)?)?.continuity,
+        pipeline.process_imu(synchronized(u64::MAX)?)?.continuity,
         Continuity::Gap
     );
     Ok(())
@@ -127,7 +135,8 @@ fn imu_intervals_keep_the_full_boot_domain() -> anyhow::Result<()> {
 #[test]
 fn clipping_is_observed_and_invalid_measurements_cannot_advance_time()
 -> anyhow::Result<()> {
-    let mut pipeline = Pipeline::start_imu(Pipeline::BUDGET)?;
+    let mut pipeline = Pipeline::new(Pipeline::BUDGET);
+    pipeline.admit_imu()?;
     let vector = synchronized(4000)?.gyro_rad_s;
     let sample = |time, gyro, acceleration| -> anyhow::Result<ImuSample> {
         Ok(ImuSample {
@@ -155,10 +164,10 @@ fn clipping_is_observed_and_invalid_measurements_cannot_advance_time()
             ..vector
         },
     ] {
-        assert!(pipeline.process(sample(20000, bad, vector)?).is_err());
-        assert!(pipeline.process(sample(20000, vector, bad)?).is_err());
+        assert!(pipeline.process_imu(sample(20000, bad, vector)?).is_err());
+        assert!(pipeline.process_imu(sample(20000, vector, bad)?).is_err());
     }
-    let first = pipeline.process(sample(4000, vector, vector)?)?;
+    let first = pipeline.process_imu(sample(4000, vector, vector)?)?;
     assert_eq!(first.continuity, Continuity::First);
     assert!(!first.clipped);
     let mut time = 4000;
@@ -176,15 +185,15 @@ fn clipping_is_observed_and_invalid_measurements_cannot_advance_time()
                     ..vector
                 },
             )?;
-            let result = pipeline.process(reading)?;
+            let result = pipeline.process_imu(reading)?;
             assert_eq!(result.continuity, Continuity::Continuous);
             assert_eq!(result.clipped, gyro != 0 || accel != 0);
-            assert!(pipeline.process(reading).is_err());
+            assert!(pipeline.process_imu(reading).is_err());
         }
     }
     assert_eq!(
         pipeline
-            .process(sample(time + 20000, vector, vector)?)?
+            .process_imu(sample(time + 20000, vector, vector)?)?
             .continuity,
         Continuity::Gap
     );
@@ -193,16 +202,77 @@ fn clipping_is_observed_and_invalid_measurements_cannot_advance_time()
 
 #[test]
 fn expiry_is_local_and_cannot_poison_the_source_clock() -> anyhow::Result<()> {
-    let mut pipeline = Pipeline::start(Pipeline::BUDGET)?;
+    let mut pipeline = Pipeline::new(Pipeline::BUDGET);
+    pipeline.admit_thermal()?;
     let limit = Duration::from_millis(250);
     let first = Reading::new(1, -21.0, limit)?;
-    assert_eq!(pipeline.process(first)?.reading.queue_age_ns(), 250_000_000);
+    assert_eq!(
+        pipeline.process_thermal(first)?.reading.queue_age_ns(),
+        250_000_000
+    );
     let expired =
         Reading::new(u64::MAX, 75.0, limit + Duration::from_nanos(1))?;
-    assert!(pipeline.process(expired).is_err());
+    assert!(pipeline.process_thermal(expired).is_err());
     assert!(Reading::new(2, 75.0, Duration::MAX).is_err());
-    assert!(pipeline.process(first).is_err());
+    assert!(pipeline.process_thermal(first).is_err());
     let fresh = Reading::new(2, 25.0, Duration::ZERO)?;
-    assert_eq!(pipeline.process(fresh)?.state, State::Nominal);
+    assert_eq!(pipeline.process_thermal(fresh)?.state, State::Nominal);
+    Ok(())
+}
+
+#[test]
+fn interleaved_streams_keep_distinct_clocks_rules_and_replay_fences()
+-> anyhow::Result<()> {
+    let mut runtime = Pipeline::new(ResourceVector::new(500, 128 << 20, 0, 0));
+    let reading = Reading::new(1_000_000_000, 61.0, Duration::ZERO)?;
+    assert!(runtime.process_thermal(reading).is_err());
+    assert!(runtime.process_imu(synchronized(4000)?).is_err());
+    let imu_hash = runtime.admit_imu()?.source_hash.to_owned();
+    let thermal_hash = runtime.admit_thermal()?.source_hash;
+    assert_ne!(imu_hash, thermal_hash);
+    assert_eq!(runtime.process_thermal(reading)?.state, State::Hot);
+    assert_eq!(
+        runtime.process_imu(synchronized(4000)?)?.continuity,
+        Continuity::First
+    );
+    assert!(runtime.admit_imu().is_err());
+    assert!(runtime.admit_thermal().is_err());
+    assert!(runtime.process_thermal(reading).is_err());
+    assert!(runtime.process_imu(synchronized(4000)?).is_err());
+    let mut invalid = synchronized(22000)?;
+    invalid.gyro_rad_s.integration_us = 0;
+    assert!(runtime.process_imu(invalid).is_err());
+    assert_eq!(
+        runtime
+            .process_thermal(Reading::new(
+                1_000_000_001,
+                10.0,
+                Duration::ZERO
+            )?)?
+            .state,
+        State::Nominal
+    );
+    assert_eq!(
+        runtime.process_imu(synchronized(24000)?)?.continuity,
+        Continuity::Gap
+    );
+    Ok(())
+}
+
+#[test]
+fn shared_runtime_sustains_twenty_minutes_of_interleaved_sensor_time()
+-> anyhow::Result<()> {
+    use ringil_core::simulation::measure_combined;
+    assert!(measure_combined(0).is_err());
+    assert!(measure_combined(3601).is_err());
+    let report = measure_combined(1200)?;
+    assert_eq!(report.thermal_states, [8000, 8000, 8000]);
+    assert_eq!(report.imu_first, 1);
+    assert_eq!(report.imu_gaps, 1199);
+    assert_eq!(report.imu_continuous, 245 * 1200);
+    for timing in [&report.thermal, &report.imu] {
+        assert!(timing.p50 <= timing.p95 && timing.p95 <= timing.p99);
+    }
+    println!("{report:?}");
     Ok(())
 }

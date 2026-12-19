@@ -15,7 +15,6 @@ use galadril_ontology::{
     semantic::{Environment, Project, ValidationState, analyze_project},
     syntax::parse_source,
 };
-use sha2::{Digest, Sha256};
 
 pub const SOURCE: &str = include_str!("../ontology/telemetry.gol");
 
@@ -24,7 +23,6 @@ pub struct Rules {
     upper: Condition,
     pub(super) ingress: Contract,
     pub(super) checks: Contract,
-    pub digest: [u8; 32],
 }
 
 impl Rules {
@@ -66,7 +64,6 @@ impl Rules {
                 &owner,
                 &["BelowRange", "AboveRange"],
             )?,
-            digest: Sha256::digest(source.as_bytes()).into(),
         })
     }
 
