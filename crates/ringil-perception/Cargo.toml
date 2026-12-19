@@ -1,32 +1,36 @@
 [package]
 name = "ringil-perception"
-description = "AI pipline for drone."
+description = "Onboard image perception and tracking."
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
 [dependencies]
-eyre = "0"
-tokio = { version = "1", features = ["full"] }
+eyre = "0.6"
 flume = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 tracing = "0.1"
 
-arrow = "58.3"
-dora-node-api = "0.5"
-gstreamer = "0.25"
-gstreamer-app = "0.25"
-
-ort = { version = "=2.0.0-rc.12", features = ["tensorrt", "cuda"] }
-ultralytics-inference = { version = "0.0.15", features = ["tensorrt", "cuda"] }
+dora-node-api.workspace = true
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic"] }
+ultralytics-inference = { version = "=0.0.71", default-features = false }
 image = "0.25"
 fast_image_resize = "6.0"
 ndarray = "0.17"
-nalgebra = "0.34"
+nalgebra = "0.35"
 
-[dev-dependencies]
-ffmpeg-next = "8"
+[features]
+jetson = ["ultralytics-inference/tensorrt"]
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+ffmpeg-next = "9"
 imageproc = "0.26"
 ab_glyph = "0.2.32"
 dejavu = "2.37"
+
+[[test]]
+name = "pipeline_tests"
+
+[lints]
+workspace = true

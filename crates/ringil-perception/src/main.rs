@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use dora_node_api::arrow::array::{
+use dora_node_api::arrow_v59::array::{
     Array, Float32Array, ListArray, StructArray, UInt8Array, UInt32Array,
     UInt64Array,
 };
-use dora_node_api::arrow::datatypes::{DataType, Field};
+use dora_node_api::arrow_v59::datatypes::{DataType, Field};
 use dora_node_api::{self, DoraNode, Event, dora_core::config::DataId};
 use image::{DynamicImage, RgbImage};
 
@@ -12,7 +12,7 @@ use ringil_perception::events::InstinctEvent;
 use ringil_perception::pipeline::InstinctPipeline;
 
 fn main() -> eyre::Result<()> {
-    let (mut node, mut events) = DoraNode::init_from_env()?;
+    let (mut node, mut events) = DoraNode::init_from_env_force()?;
     let mut pipeline = InstinctPipeline::new()?;
 
     let output_obstacles = DataId::from("obstacles");
@@ -23,7 +23,7 @@ fn main() -> eyre::Result<()> {
         match event {
             Event::Input { id, metadata, data } => {
                 if id.as_str() == "image" {
-                    let array: Arc<dyn Array> = data.into();
+                    let array = data.into_inner();
 
                     let image = match decode_ros2_image(&array) {
                         Ok(img) => img,
@@ -36,9 +36,9 @@ fn main() -> eyre::Result<()> {
                         },
                     };
 
-                    if let Ok(instinct_events) = pipeline.process_frame(image)
-                        && let Some(arrow_obstacles) =
-                            encode_obstacles_to_arrow(&instinct_events)
+                    let instinct_events = pipeline.process_frame(image)?;
+                    if let Some(arrow_obstacles) =
+                        encode_obstacles_to_arrow(&instinct_events)
                     {
                         node.send_output(
                             output_obstacles.clone(),
@@ -52,6 +52,9 @@ fn main() -> eyre::Result<()> {
                 tracing::info!("received stop signal, shutting down");
                 break;
             },
+            Event::Error(_) | Event::NodeFailed { .. } => {
+                eyre::bail!("Dora input failed")
+            },
             _ => {},
         }
 
@@ -61,8 +64,6 @@ fn main() -> eyre::Result<()> {
                 embedding: _,
             } = buffalo_event
             {
-                // TODO: encode the embedding (Vec<f32>) to Arrow and send it
-                // to ringil-communication for swarm Re-ID sharing.
                 tracing::debug!(?track_id, "extracted buffalo reid for track");
             }
         }
@@ -71,57 +72,69 @@ fn main() -> eyre::Result<()> {
     Ok(())
 }
 
-/// Decodes a ROS 2 `sensor_msgs/Image` into an `image::DynamicImage`
+fn column<'a, T: Array + 'static>(
+    row: &'a StructArray,
+    name: &str,
+) -> eyre::Result<&'a T> {
+    row.column_by_name(name)
+        .and_then(|array| array.as_any().downcast_ref::<T>())
+        .filter(|array| array.len() == 1 && array.is_valid(0))
+        .ok_or_else(|| eyre::eyre!("invalid Image.{name}"))
+}
+
+/// One owned RGB buffer is required by the inference API. Validate the entire
+/// layout first so padding or a malformed list cannot shift pixel boundaries.
 fn decode_ros2_image(data: &Arc<dyn Array>) -> eyre::Result<DynamicImage> {
-    let struct_array = data
+    let row = data
         .as_any()
         .downcast_ref::<StructArray>()
-        .ok_or_else(|| eyre::eyre!("Expected StructArray for ROS 2 Image"))?;
-
-    let width_arr = struct_array
-        .column_by_name("width")
-        .ok_or_else(|| {
-            eyre::eyre!("Missing 'width' column in ROS 2 image struct")
-        })?
-        .as_any()
-        .downcast_ref::<UInt32Array>()
-        .ok_or_else(|| eyre::eyre!("'width' column is not a UInt32Array"))?;
-
-    let height_arr = struct_array
-        .column_by_name("height")
-        .ok_or_else(|| {
-            eyre::eyre!("Missing 'height' column in ROS 2 image struct")
-        })?
-        .as_any()
-        .downcast_ref::<UInt32Array>()
-        .ok_or_else(|| eyre::eyre!("'height' column is not a UInt32Array"))?;
-
-    let raw_data_list = struct_array
-        .column_by_name("data")
-        .ok_or_else(|| {
-            eyre::eyre!("Missing 'data' column in ROS 2 image struct")
-        })?
-        .as_any()
-        .downcast_ref::<ListArray>()
-        .ok_or_else(|| eyre::eyre!("'data' column is not a ListArray"))?;
-
-    let raw_array = raw_data_list
-        .value(0)
+        .filter(|array| array.len() == 1 && array.is_valid(0))
+        .ok_or_else(|| eyre::eyre!("expected one Image"))?;
+    let width = column::<UInt32Array>(row, "width")?.value(0);
+    let height = column::<UInt32Array>(row, "height")?.value(0);
+    let step = column::<UInt32Array>(row, "step")?.value(0);
+    let encoding = column::<dora_node_api::arrow_v59::array::StringArray>(
+        row, "encoding",
+    )?
+    .value(0);
+    eyre::ensure!(
+        matches!(encoding, "rgb8" | "bgr8"),
+        "unsupported Image encoding"
+    );
+    eyre::ensure!(
+        (1..=8192).contains(&width)
+            && (1..=8192).contains(&height)
+            && step >= width * 3,
+        "invalid dimensions or stride"
+    );
+    let list = column::<ListArray>(row, "data")?.value(0);
+    let raw = list
         .as_any()
         .downcast_ref::<UInt8Array>()
-        .ok_or_else(|| eyre::eyre!("List data element is not a UInt8Array"))?
-        .clone();
-
-    let width = width_arr.value(0);
-    let height = height_arr.value(0);
-    let pixel_data: Vec<u8> = raw_array.values().to_vec();
-
-    let img =
-        RgbImage::from_raw(width, height, pixel_data).ok_or_else(|| {
-            eyre::eyre!("Failed to construct RgbImage from Arrow byte buffer")
-        })?;
-
-    Ok(DynamicImage::ImageRgb8(img))
+        .ok_or_else(|| eyre::eyre!("expected bytes"))?;
+    let size = u64::from(step) * u64::from(height);
+    eyre::ensure!(
+        size <= 32 * 1024 * 1024
+            && raw.len() == usize::try_from(size)?
+            && raw.null_count() == 0,
+        "invalid image payload"
+    );
+    let row_bytes = usize::try_from(width * 3)?;
+    let mut pixels = Vec::with_capacity(row_bytes * usize::try_from(height)?);
+    for line in raw.values().chunks_exact(usize::try_from(step)?) {
+        pixels.extend_from_slice(
+            line.get(..row_bytes)
+                .ok_or_else(|| eyre::eyre!("short scanline"))?,
+        );
+    }
+    if encoding == "bgr8" {
+        for [blue, _, red] in pixels.as_chunks_mut::<3>().0 {
+            std::mem::swap(blue, red);
+        }
+    }
+    RgbImage::from_raw(width, height, pixels)
+        .map(DynamicImage::ImageRgb8)
+        .ok_or_else(|| eyre::eyre!("invalid RGB dimensions"))
 }
 
 /// Encodes a list of `ObstacleDetected` events into an Apache Arrow `StructArray`
@@ -181,4 +194,58 @@ fn encode_obstacles_to_arrow(events: &[InstinctEvent]) -> Option<StructArray> {
             tracing::error!(?err, "failed to construct arrow StructArray")
         })
         .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dora_node_api::arrow_v59::array::StringArray;
+    use dora_node_api::arrow_v59::datatypes::UInt8Type;
+
+    fn image(
+        encoding: &str,
+        step: u32,
+        bytes: Vec<Option<u8>>,
+    ) -> Arc<dyn Array> {
+        let pixels =
+            ListArray::from_iter_primitive::<UInt8Type, _, _>([Some(bytes)]);
+        Arc::new(StructArray::from(vec![
+            (
+                Arc::new(Field::new("height", DataType::UInt32, false)),
+                Arc::new(UInt32Array::from(vec![1])) as Arc<dyn Array>,
+            ),
+            (
+                Arc::new(Field::new("width", DataType::UInt32, false)),
+                Arc::new(UInt32Array::from(vec![1])),
+            ),
+            (
+                Arc::new(Field::new("encoding", DataType::Utf8, false)),
+                Arc::new(StringArray::from(vec![encoding])),
+            ),
+            (
+                Arc::new(Field::new("step", DataType::UInt32, false)),
+                Arc::new(UInt32Array::from(vec![step])),
+            ),
+            (
+                Arc::new(Field::new(
+                    "data",
+                    pixels.data_type().clone(),
+                    false,
+                )),
+                Arc::new(pixels),
+            ),
+        ]))
+    }
+
+    #[test]
+    fn checks_ros_layout_before_allocating() -> eyre::Result<()> {
+        let bytes = vec![Some(3), Some(2), Some(1)];
+        assert!(decode_ros2_image(&image("mono8", 3, bytes.clone())).is_err());
+        assert!(decode_ros2_image(&image("rgb8", 4, bytes.clone())).is_err());
+        assert!(decode_ros2_image(&image("rgb8", 3, vec![None; 3])).is_err());
+        let frame = image("bgr8", 3, bytes);
+        assert_eq!(decode_ros2_image(&frame)?.as_bytes(), &[1, 2, 3]);
+        assert!(decode_ros2_image(&frame.slice(0, 0)).is_err());
+        Ok(())
+    }
 }

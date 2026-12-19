@@ -28,14 +28,10 @@ impl Default for KalmanFilter {
 impl KalmanFilter {
     /// Initialize matrices for 8D state and 4D measurement.
     pub fn new() -> Self {
-        let mut motion_mat = SMatrix::<f32, 8, 8>::identity();
-        for i in 0..4 {
-            motion_mat[(i, i + 4)] = 1.0;
-        }
-        let mut update_mat = MeasurementMatrix::zeros();
-        for i in 0..4 {
-            update_mat[(i, i)] = 1.0;
-        }
+        let motion_mat = SMatrix::<f32, 8, 8>::from_fn(|r, c| {
+            if r == c || r + 4 == c { 1.0 } else { 0.0 }
+        });
+        let update_mat = MeasurementMatrix::identity();
 
         Self {
             motion_mat,
@@ -51,10 +47,7 @@ impl KalmanFilter {
         measurement: &MeasurementVector,
     ) -> (StateVector, CovarianceMatrix) {
         let mut mean = StateVector::zeros();
-        for i in 0..4 {
-            mean[i] = measurement[i];
-        }
-        let mut covariance = CovarianceMatrix::identity();
+        mean.fixed_rows_mut::<4>(0).copy_from(measurement);
         // Scale uncertainty based on object height.
         let std = [
             2.0 * self.std_weight_position * measurement[3],
@@ -66,9 +59,9 @@ impl KalmanFilter {
             1e-5,
             10.0 * self.std_weight_velocity * measurement[3],
         ];
-        for i in 0..8 {
-            covariance[(i, i)] = std[i].powi(2);
-        }
+        let covariance = CovarianceMatrix::from_diagonal(&StateVector::from(
+            std.map(|s| s * s),
+        ));
         (mean, covariance)
     }
 
@@ -90,11 +83,15 @@ impl KalmanFilter {
             1e-5,
             self.std_weight_velocity * mean[3],
         ];
-        let mut motion_cov = CovarianceMatrix::zeros();
-        for i in 0..4 {
-            motion_cov[(i, i)] = std_pos[i].powi(2);
-            motion_cov[(i + 4, i + 4)] = std_vel[i].powi(2);
-        }
+        let mut noise = StateVector::zeros();
+        noise
+            .fixed_rows_mut::<4>(0)
+            .copy_from(&MeasurementVector::from(std_pos));
+        noise
+            .fixed_rows_mut::<4>(4)
+            .copy_from(&MeasurementVector::from(std_vel));
+        let motion_cov =
+            CovarianceMatrix::from_diagonal(&noise.component_mul(&noise));
         let mean = self.motion_mat * mean;
         let mut covariance =
             self.motion_mat * covariance * self.motion_mat.transpose()
@@ -122,11 +119,9 @@ impl KalmanFilter {
             1e-1,
             self.std_weight_position * mean[3],
         ];
-        let mut diag = SMatrix::<f32, 4, 4>::zeros();
-        for i in 0..4 {
-            diag[(i, i)] = std[i].powi(2);
-        }
-
+        let diag = SMatrix::<f32, 4, 4>::from_diagonal(
+            &MeasurementVector::from(std.map(|s| s * s)),
+        );
         let innovation_cov = projected_cov + diag;
         // Handle matrix inversion for Kalman Gain.
         let inv_innovation_cov = innovation_cov
@@ -227,7 +222,7 @@ impl STrack {
     /// Advance the track's Kalman filter to the current time.
     pub fn predict(&mut self, kf: &KalmanFilter) {
         if self.state != TrackState::Tracked {
-            self.mean[7] = 0.0; // Stop height velocity if lost.
+            self.mean.fixed_rows_mut::<1>(7).fill(0.0); // Stop height velocity if lost.
         }
         let (mean, cov) = kf.predict(&self.mean, &self.covariance);
         self.mean = mean;
@@ -241,7 +236,7 @@ impl STrack {
         new_track: &STrack,
         frame_id: usize,
         kf: &KalmanFilter,
-    ) -> STrack {
+    ) {
         self.frame_id = frame_id;
         self.tracklet_len += 1;
         self.state = TrackState::Tracked;
@@ -254,7 +249,6 @@ impl STrack {
             kf.update(&self.mean, &self.covariance, &measurement);
         self.mean = mean;
         self.covariance = cov;
-        self.clone()
     }
 
     /// Activate a new tracklet.
@@ -296,7 +290,7 @@ pub struct ByteTrack {
     det_high_cache: Vec<STrack>,
     det_low_cache: Vec<STrack>,
     pool_cache: Vec<STrack>,
-    pool_unmatched_indices: Vec<usize>,
+    candidates: Vec<(f32, usize, usize)>,
 }
 
 impl ByteTrack {
@@ -320,7 +314,7 @@ impl ByteTrack {
             det_high_cache: Vec::with_capacity(32),
             det_low_cache: Vec::with_capacity(32),
             pool_cache: Vec::with_capacity(64),
-            pool_unmatched_indices: Vec::with_capacity(64),
+            candidates: Vec::with_capacity(256),
         }
     }
 
@@ -328,187 +322,149 @@ impl ByteTrack {
     pub fn update(
         &mut self,
         detections: &[([f32; 4], f32, i64)],
-    ) -> Vec<STrack> {
+    ) -> &[STrack] {
         self.frame_id += 1;
         self.lost_ids.clear();
-
-        // Clear cached tracking layers from previous execution loop.
         self.det_high_cache.clear();
         self.det_low_cache.clear();
-        self.pool_cache.clear();
-        self.pool_unmatched_indices.clear();
-
-        // Parse borrowed slice inputs directly into pre-allocated memory caches.
         for &(tlwh, score, class_id) in detections {
-            let track = STrack::new(tlwh, score, class_id);
-            if score >= self.track_thresh {
-                self.det_high_cache.push(track);
-            } else if score >= self.det_thresh {
-                self.det_low_cache.push(track);
-            }
-        }
-
-        // Predict current positions of tracks.
-        for mut t in self.tracked_stracks.drain(..) {
-            t.predict(&self.kalman_filter);
-            self.pool_cache.push(t);
-        }
-        for mut t in self.lost_stracks.drain(..) {
-            t.predict(&self.kalman_filter);
-            self.pool_cache.push(t);
-        }
-
-        let (matches_high, unmatch_high, unmatch_trk) = Self::associate(
-            &self.pool_cache,
-            &self.det_high_cache,
-            self.match_thresh,
-        );
-
-        let mut new_tracked = Vec::with_capacity(
-            self.pool_cache.len() + self.det_high_cache.len(),
-        );
-
-        // Track indices that were matched during first stage.
-        let mut matched_pool_indices =
-            HashSet::with_capacity(matches_high.len());
-
-        for (trk_idx, det_idx) in matches_high {
-            matched_pool_indices.insert(trk_idx);
-            let updated_track = self.pool_cache[trk_idx].update(
-                &self.det_high_cache[det_idx],
-                self.frame_id,
-                &self.kalman_filter,
-            );
-            new_tracked.push(updated_track);
-        }
-
-        // Second association pass focuses strictly on remaining non-lost
-        // active tracks against low-confidence detections.
-        for &idx in &unmatch_trk {
-            if self.pool_cache[idx].state == TrackState::Tracked {
-                self.pool_unmatched_indices.push(idx);
-            }
-        }
-
-        let secondary_tracks_view: Vec<STrack> = self
-            .pool_unmatched_indices
-            .iter()
-            .map(|&idx| self.pool_cache[idx].clone())
-            .collect();
-
-        let (matches_low, _, unmatch_low_trk) =
-            Self::associate(&secondary_tracks_view, &self.det_low_cache, 0.5);
-
-        for (view_idx, det_idx) in matches_low {
-            let actual_pool_idx = self.pool_unmatched_indices[view_idx];
-            matched_pool_indices.insert(actual_pool_idx);
-
-            let updated_track = self.pool_cache[actual_pool_idx].update(
-                &self.det_low_cache[det_idx],
-                self.frame_id,
-                &self.kalman_filter,
-            );
-            new_tracked.push(updated_track);
-        }
-
-        for &view_idx in &unmatch_low_trk {
-            let actual_pool_idx = self.pool_unmatched_indices[view_idx];
-            let mut t = self.pool_cache[actual_pool_idx].clone();
-            if t.state != TrackState::Lost {
-                t.mark_lost();
-                self.lost_ids.insert(t.track_id);
-            }
-            self.lost_stracks.push(t);
-        }
-
-        for &idx in &unmatch_trk {
-            if !matched_pool_indices.contains(&idx)
-                && self.pool_cache[idx].state == TrackState::Lost
+            let [_, _, width, height] = tlwh;
+            if !tlwh.iter().all(|v| v.is_finite())
+                || width <= 0.0
+                || height <= 0.0
+                || !(0.0..=1.0).contains(&score)
             {
-                self.lost_stracks.push(self.pool_cache[idx].clone());
-            }
-        }
-
-        for &det_idx in &unmatch_high {
-            let mut new_t = self.det_high_cache[det_idx].clone();
-            if new_t.score >= self.track_thresh {
-                new_t.activate(
-                    &self.kalman_filter,
-                    self.frame_id,
-                    self.next_id,
-                );
-                self.next_id += 1;
-                new_tracked.push(new_t);
-            }
-        }
-
-        // Evict expired tracklets out of buffer window constraints.
-        let current_frame = self.frame_id;
-        let max_buffer = self.track_buffer;
-        self.lost_stracks
-            .retain(|t| current_frame - t.frame_id <= max_buffer);
-
-        self.tracked_stracks = new_tracked;
-
-        self.tracked_stracks
-            .iter()
-            .filter(|t| t.is_activated)
-            .cloned()
-            .collect()
-    }
-
-    pub fn get_lost_track_ids(&self) -> Vec<u64> {
-        self.lost_ids.iter().copied().collect()
-    }
-
-    /// Fast Greedy Assignment based on IoU distance.
-    fn associate(
-        tracks: &[STrack],
-        detections: &[STrack],
-        threshold: f32,
-    ) -> (Vec<(usize, usize)>, Vec<usize>, Vec<usize>) {
-        if tracks.is_empty() {
-            return (Vec::new(), (0..detections.len()).collect(), Vec::new());
-        }
-        if detections.is_empty() {
-            return (Vec::new(), Vec::new(), (0..tracks.len()).collect());
-        }
-
-        // Compute 1-IoU cost matrix.
-        let mut costs: Vec<(f32, usize, usize)> =
-            Vec::with_capacity(tracks.len() * detections.len());
-        for (r, trk) in tracks.iter().enumerate() {
-            for (c, det) in detections.iter().enumerate() {
-                let cost = 1.0 - iou(&trk.tlwh, &det.tlwh);
-                costs.push((cost, r, c));
-            }
-        }
-
-        costs.sort_unstable_by_key(|entry| entry.0.to_bits());
-
-        let mut matches =
-            Vec::with_capacity(tracks.len().min(detections.len()));
-        let mut unmatched_tracks: HashSet<usize> = (0..tracks.len()).collect();
-        let mut unmatched_dets: HashSet<usize> =
-            (0..detections.len()).collect();
-
-        for (cost, trk_idx, det_idx) in costs {
-            if cost > threshold {
                 continue;
             }
-            if unmatched_tracks.contains(&trk_idx)
-                && unmatched_dets.contains(&det_idx)
-            {
-                matches.push((trk_idx, det_idx));
-                unmatched_tracks.remove(&trk_idx);
-                unmatched_dets.remove(&det_idx);
+            if score >= self.track_thresh {
+                self.det_high_cache.push(STrack::new(tlwh, score, class_id));
+            } else if score >= self.det_thresh {
+                self.det_low_cache.push(STrack::new(tlwh, score, class_id));
             }
         }
-
-        (
-            matches,
-            unmatched_dets.into_iter().collect(),
-            unmatched_tracks.into_iter().collect(),
-        )
+        self.pool_cache.append(&mut self.tracked_stracks);
+        self.pool_cache.append(&mut self.lost_stracks);
+        for track in &mut self.pool_cache {
+            track.predict(&self.kalman_filter);
+        }
+        self.associate(false);
+        self.associate(true);
+        for mut track in self.pool_cache.drain(..) {
+            if track.frame_id == self.frame_id {
+                self.tracked_stracks.push(track);
+                continue;
+            }
+            if track.state != TrackState::Lost {
+                track.mark_lost();
+                self.lost_ids.insert(track.track_id);
+            }
+            if self.frame_id - track.frame_id <= self.track_buffer {
+                self.lost_stracks.push(track);
+            }
+        }
+        for mut track in
+            self.det_high_cache.drain(..).filter(|t| !t.is_activated)
+        {
+            track.activate(&self.kalman_filter, self.frame_id, self.next_id);
+            self.next_id += 1;
+            self.tracked_stracks.push(track);
+        }
+        &self.tracked_stracks
     }
+
+    /// The second pass may maintain an active identity but cannot resurrect
+    /// a lost one. Reject cross-class matches even at identical coordinates.
+    fn associate(&mut self, secondary: bool) {
+        let (detections, threshold) = if secondary {
+            (&mut self.det_low_cache, 0.5)
+        } else {
+            (&mut self.det_high_cache, self.match_thresh)
+        };
+        self.candidates.clear();
+        for (r, track) in self.pool_cache.iter().enumerate() {
+            if track.frame_id == self.frame_id
+                || secondary && track.state != TrackState::Tracked
+            {
+                continue;
+            }
+            for (c, detection) in detections.iter().enumerate() {
+                if track.class_id == detection.class_id {
+                    let cost = 1.0 - iou(&track.tlwh, &detection.tlwh);
+                    if cost <= threshold {
+                        self.candidates.push((cost, r, c));
+                    }
+                }
+            }
+        }
+        self.candidates
+            .sort_unstable_by_key(|&(cost, r, c)| (cost.to_bits(), r, c));
+        for &(_, r, c) in &self.candidates {
+            if let (Some(track), Some(detection)) =
+                (self.pool_cache.get_mut(r), detections.get_mut(c))
+                && track.frame_id != self.frame_id
+                && !detection.is_activated
+            {
+                track.update(detection, self.frame_id, &self.kalman_filter);
+                detection.is_activated = true;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unrelated_classes_never_inherit_an_identity() -> eyre::Result<()> {
+        let mut tracker = ByteTrack::new(0.5, 2, 0.8, 0.1);
+        let bounds = [1., 1., 20., 30.];
+        let first = tracker
+            .update(&[(bounds, 0.9, 0)])
+            .first()
+            .map(|t| t.track_id);
+        let next = tracker.update(&[(bounds, 0.9, 1)]);
+        let a = first.ok_or_else(|| eyre::eyre!("missing track"))?;
+        let b = next
+            .first()
+            .ok_or_else(|| eyre::eyre!("missing replacement"))?;
+        assert_ne!(a, b.track_id);
+        assert_eq!(b.class_id, 1);
+        assert!(tracker.lost_ids.contains(&a));
+        Ok(())
+    }
+}
+
+#[test]
+fn low_score_reacquisition_reuses_active_track_without_resurrecting_lost_track()
+ {
+    let mut tracker = ByteTrack::new(0.5, 2, 0.8, 0.1);
+    let bounds = [1., 1., 20., 30.];
+    assert_eq!(
+        tracker
+            .update(&[(bounds, 0.9, 0)])
+            .first()
+            .map(|t| t.track_id),
+        Some(1)
+    );
+    assert_eq!(
+        tracker
+            .update(&[(bounds, 0.3, 0)])
+            .first()
+            .map(|t| t.track_id),
+        Some(1)
+    );
+    assert!(tracker.update(&[]).is_empty());
+    assert!(tracker.update(&[(bounds, 0.3, 0)]).is_empty());
+    assert_eq!(
+        tracker
+            .update(&[(bounds, 0.9, 0)])
+            .first()
+            .map(|t| t.track_id),
+        Some(1)
+    );
+    assert!(
+        tracker
+            .update(&[([0., 0., f32::NAN, 1.], 0.9, 0)])
+            .is_empty()
+    );
 }

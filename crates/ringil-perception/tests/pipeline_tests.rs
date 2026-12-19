@@ -1,8 +1,10 @@
+#![cfg(target_os = "linux")]
+
 use std::collections::HashMap;
 use std::path::Path;
 
 use ab_glyph::{FontArc, PxScale};
-use eyre::Result;
+use eyre::{ContextCompat, Result};
 use ffmpeg::format::{Pixel, input, output};
 use ffmpeg::media::Type;
 use ffmpeg::software::scaling::{
@@ -71,7 +73,8 @@ fn test_render_annotated_video() -> Result<()> {
     )?;
 
     let mut octx = output(&output_path)?;
-    let codec = ffmpeg::encoder::find(ffmpeg::codec::Id::H264).unwrap();
+    let codec = ffmpeg::encoder::find(ffmpeg::codec::Id::H264)
+        .context("H264 unavailable")?;
     let mut encoder = ffmpeg::codec::context::Context::new_with_codec(codec)
         .encoder()
         .video()?;
@@ -106,7 +109,7 @@ fn test_render_annotated_video() -> Result<()> {
 
     octx.write_header()?;
 
-    let font = FontArc::try_from_slice(dejavu::sans::regular()).unwrap();
+    let font = FontArc::try_from_slice(dejavu::sans::regular())?;
     let text_scale = PxScale::from(14.0);
 
     println!("Processing frames...");
@@ -132,7 +135,7 @@ fn test_render_annotated_video() -> Result<()> {
 
             let rgb_img =
                 RgbImage::from_raw(width, height, rgb_frame.data(0).to_vec())
-                    .unwrap();
+                    .context("invalid frame buffer")?;
             let mut dynamic_frame = DynamicImage::ImageRgb8(rgb_img);
 
             let events = pipeline.process_frame(dynamic_frame.clone())?;
@@ -164,7 +167,8 @@ fn test_render_annotated_video() -> Result<()> {
             }
             while pipeline.buffalo_rx.try_recv().is_ok() {}
 
-            let frame_buffer = dynamic_frame.as_mut_rgb8().unwrap();
+            let frame_buffer =
+                dynamic_frame.as_mut_rgb8().context("expected RGB")?;
             for (id, (class, obb, confidence)) in &active_tracks {
                 let tlwh: [f32; 4] = obb.to_tlwh();
                 let (x, y) =
@@ -240,8 +244,10 @@ fn test_render_annotated_video() -> Result<()> {
 
             while encoder.receive_packet(&mut encoded_packet).is_ok() {
                 encoded_packet.set_stream(output_stream_index);
-                let out_tb =
-                    octx.stream(output_stream_index).unwrap().time_base();
+                let out_tb = octx
+                    .stream(output_stream_index)
+                    .context("missing video stream")?
+                    .time_base();
                 encoded_packet.rescale_ts(encoder_time_base, out_tb);
                 encoded_packet.write_interleaved(octx)?;
             }
@@ -266,7 +272,7 @@ fn test_render_annotated_video() -> Result<()> {
         }
     }
 
-    let _ = decoder.send_eof();
+    decoder.send_eof()?;
     let mut decoded_frame = VideoFrame::empty();
     while decoder.receive_frame(&mut decoded_frame).is_ok() {
         process_and_encode_frame(
@@ -282,7 +288,10 @@ fn test_render_annotated_video() -> Result<()> {
     let mut encoded_packet = ffmpeg::Packet::empty();
     while encoder.receive_packet(&mut encoded_packet).is_ok() {
         encoded_packet.set_stream(output_stream_index);
-        let out_tb = octx.stream(output_stream_index).unwrap().time_base();
+        let out_tb = octx
+            .stream(output_stream_index)
+            .context("missing video stream")?
+            .time_base();
         encoded_packet.rescale_ts(encoder_time_base, out_tb);
         encoded_packet.write_interleaved(&mut octx)?;
     }

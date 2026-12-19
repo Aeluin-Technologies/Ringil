@@ -1,0 +1,44 @@
+use std::num::NonZeroU64;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reading {
+    timestamp_ns: NonZeroU64,
+    millicelsius: i32,
+}
+
+impl Reading {
+    /// Rejects unset timestamps and values outside the sensor's physical domain.
+    pub fn new(timestamp_ns: u64, celsius: f64) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            (-273.15..=1000.0).contains(&celsius),
+            "temperature outside sensor domain"
+        );
+        Ok(Self {
+            timestamp_ns: NonZeroU64::new(timestamp_ns)
+                .ok_or_else(|| anyhow::anyhow!("unset timestamp"))?,
+            millicelsius: (celsius * 1000.0).round() as i32,
+        })
+    }
+
+    pub const fn timestamp_ns(self) -> u64 {
+        self.timestamp_ns.get()
+    }
+
+    pub const fn millicelsius(self) -> i32 {
+        self.millicelsius
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum State {
+    Cold,
+    Nominal,
+    Hot,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Event {
+    pub reading: Reading,
+    pub state: State,
+    pub source_sha256: [u8; 32],
+}

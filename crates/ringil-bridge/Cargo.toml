@@ -2,15 +2,21 @@
 name = "ringil-bridge"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
-mimalloc = "0.1"
 anyhow = "1"
-tokio = { version = "1", features = ["full", "sync"] }
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-tracing = "0.1"
-ringil-perception = { path = "../ringil-perception" }
-config = { version = "0.15", features = ["toml", "yaml"] }
+dora-node-api.workspace = true
+dora-ros2-bridge = { version = "=1.2.0", default-features = false, features = ["rmw-zenoh", "ros2-kilted"] }
+galadril-ontology = { git = "https://github.com/Aeluin-Technologies/Galadril.git", rev = "f7a228e171809e00965dfffd974b85db341f2195", default-features = false, features = ["parser"] }
+galadril-telemetry = { git = "https://github.com/Aeluin-Technologies/Galadril.git", rev = "f7a228e171809e00965dfffd974b85db341f2195" }
+vision-orchestration = { git = "https://github.com/Aeluin-Technologies/Galadril.git", rev = "f7a228e171809e00965dfffd974b85db341f2195" }
 serde = { version = "1", features = ["derive"] }
+sha2 = "0.11"
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
