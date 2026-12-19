@@ -1,5 +1,4 @@
 {
-  config,
   lib,
   pkgs,
   ...
@@ -13,25 +12,4 @@
   ];
 
   powerManagement.cpuFreqGovernor = "performance";
-
-  security.pam.loginLimits = [
-    {
-      domain = "@ringil";
-      item = "rtprio";
-      type = "-";
-      value = "99";
-    }
-    {
-      domain = "@ringil";
-      item = "memlock";
-      type = "-";
-      value = "unlimited";
-    }
-    {
-      domain = "@ringil";
-      item = "nofile";
-      type = "-";
-      value = "65535";
-    }
-  ];
 }

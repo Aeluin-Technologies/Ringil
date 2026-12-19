@@ -9,6 +9,21 @@ from sitl import verify
 
 
 class Qualification(unittest.TestCase):
+    def test_px4_launcher_keeps_simulation_off_host_networks(self):
+        from unittest.mock import patch
+        import sitl
+        with patch("sitl.subprocess.run") as run, patch("sitl.logging"):
+            run.return_value.stdout = Path("tests/fixtures/sih.txt").read_text()
+            sitl.main()
+        command = run.call_args.args[0]
+        self.assertEqual(command[command.index("--network") + 1], "none")
+        self.assertEqual(command[command.index("--cap-drop") + 1], "ALL")
+        self.assertRegex(sitl.IMAGE, r"@sha256:[0-9a-f]{64}$")
+        self.assertFalse({"--privileged", "--device", "--mount", "-v", "-p", "--publish"}
+                         .intersection(command))
+        for path in Path("infrastructure").rglob("*compose*.y*ml"):
+            self.assertNotIn("px4", path.read_text().lower(), str(path))
+
     def test_sitl_requires_live_disarmed_telemetry(self):
         log = Path("tests/fixtures/sih.txt").read_text()
         self.assertEqual(verify(log), (148000, 904000))

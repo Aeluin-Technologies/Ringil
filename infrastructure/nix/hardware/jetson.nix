@@ -56,8 +56,4 @@ in {
     pciutils
     usbutils
   ];
-
-  users.users.ringil = {
-    extraGroups = ["video" "render"];
-  };
 }

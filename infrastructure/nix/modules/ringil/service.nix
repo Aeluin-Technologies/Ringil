@@ -41,6 +41,8 @@ in {
       RuntimeDirectory = "ringil";
       WorkingDirectory = "/run/ringil";
       DynamicUser = true;
+      # Existing hosts may still have the former hardware account named ringil.
+      User = "ringil-analysis";
       NoNewPrivileges = true;
       ProtectSystem = "strict";
       ProtectHome = true;

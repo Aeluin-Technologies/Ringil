@@ -3,6 +3,5 @@
 
   imports = [
     ../../profiles/dev.nix
-    ../../modules/core/filesystems.nix
   ];
 }
