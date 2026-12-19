@@ -13,13 +13,25 @@ class Window:
     last: int = 0
     first_rmw: int = 0
     last_rmw: int = 0
+    rmw_differences: int = 0
+    min_raw_delta: int = 0
+    max_raw_delta: int = 0
 
     def observe(self, stamp_us, rmw_stamp):
-        if stamp_us <= self.last:
-            raise ValueError("Non-monotonic PX4 sample")
+        """Compare raw integers without assuming a common epoch or time unit."""
+        if type(stamp_us) is not int or not self.last < stamp_us < 2**63:
+            raise ValueError("Invalid or non-monotonic PX4 sample")
+        if type(rmw_stamp) is not int or not self.last_rmw < rmw_stamp < 2**63:
+            raise ValueError("Invalid or non-monotonic RMW source timestamp")
+        delta = rmw_stamp - stamp_us
         if not self.count:
             self.first = stamp_us
             self.first_rmw = rmw_stamp
+            self.min_raw_delta = self.max_raw_delta = delta
+        else:
+            self.min_raw_delta = min(self.min_raw_delta, delta)
+            self.max_raw_delta = max(self.max_raw_delta, delta)
+        self.rmw_differences += int(delta != 0)
         self.last = stamp_us
         self.last_rmw = rmw_stamp
         self.count += 1

@@ -58,3 +58,31 @@ class SensorClock(unittest.TestCase):
                 consume([json.dumps(dict(boot_us=invalid))], seen.append)
         with self.assertRaises(ValueError):
             consume([messages[0], messages[0]], seen.append)
+
+    def test_clock_report_includes_interior_offsets_without_correcting_time(self):
+        window = Window()
+        for stamp, raw in [(4000, 4000), (8000, 8045), (12000, 11980), (16000, 16000)]:
+            window.observe(stamp, raw)
+        self.assertEqual(window.last, 16000)
+        self.assertEqual(window.last_rmw, 16000)
+        self.assertEqual(window.rmw_differences, 2)
+        self.assertEqual((window.min_raw_delta, window.max_raw_delta), (-20, 45))
+        self.assertEqual(window.span_us(), 12000)
+
+    def test_bad_rmw_time_cannot_advance_either_watermark(self):
+        window = Window()
+        window.observe(4000, 4050)
+        for raw in (0, 4050, 4049, None, False, 2**63, 8500.0):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                window.observe(8000, raw)
+            self.assertEqual(window.count, 1)
+        window.observe(8000, 8040)
+        self.assertEqual((window.min_raw_delta, window.max_raw_delta), (40, 50))
+
+    def test_observer_bounds_diagnostics_and_requires_exact_clock_frames(self):
+        from px4_native import consume
+        for line in ['{"boot_us":4000,"extra":false}', '{"boot_us":1,"boot_us":2}', 'x' * 65537]:
+            with self.assertRaises(ValueError):
+                consume([line])
+        with self.assertRaises(ValueError):
+            consume(["x" * 1024] * 65)

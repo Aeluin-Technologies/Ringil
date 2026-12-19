@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 from pathlib import Path
 import subprocess
 import tarfile
@@ -118,14 +119,22 @@ def bundle(cache):
     return archive
 
 
+MAX_DIAGNOSTICS = 64 * 1024
+CLOCK_FRAME = re.compile(r'\{"boot_us": ?([1-9][0-9]{0,18})\}\n?')
+
+
 def consume(lines, on_sample=None):
     """Pass only verified scalar timestamps across the simulation boundary."""
+    remaining = MAX_DIAGNOSTICS
     evidence = []
     stamps = []
     for line in lines:
         if line.startswith('{"boot_us"'):
-            stamp = json.loads(line)["boot_us"]
-            if type(stamp) is not int or not 0 < stamp < 2**63:
+            frame = CLOCK_FRAME.fullmatch(line)
+            if frame is None:
+                raise ValueError("Invalid source clock frame")
+            stamp = int(frame.group(1))
+            if stamp >= 2**63:
                 raise ValueError("Invalid source clock")
             if len(stamps) >= 256 or (stamps and stamp <= stamps[-1]):
                 raise ValueError("Out-of-order or excess telemetry")
@@ -133,6 +142,9 @@ def consume(lines, on_sample=None):
                 on_sample(stamp)
             stamps.append(stamp)
         else:
+            remaining -= len(line.encode("utf-8"))
+            if remaining < 0:
+                raise ValueError("SIH diagnostic limit exceeded")
             logging.info("%s", line.rstrip())
             evidence.append(line)
     return "".join(evidence), stamps
@@ -148,7 +160,8 @@ def capture(archive, restart, on_sample=None):
     with archive.open("rb") as stream, ThreadPoolExecutor(max_workers=1) as executor:
         with subprocess.Popen(command, stdin=stream, stdout=subprocess.PIPE, text=True) as process:
             try:
-                result = executor.submit(consume, process.stdout, on_sample)
+                lines = iter(lambda: process.stdout.readline(MAX_DIAGNOSTICS + 1), "")
+                result = executor.submit(consume, lines, on_sample)
                 log, stamps = result.result(timeout=160)
                 if process.wait(timeout=10):
                     raise RuntimeError(f"PX4 experiment exited with status {process.returncode}")
