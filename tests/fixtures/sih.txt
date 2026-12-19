@@ -1,5 +1,10 @@
 INFO  [px4] Startup script returned successfully
 PX4 version: Release 1.18.0 (17957119)
+INFO  [uxrce_dds_client] Running, disconnected
+INFO  [uxrce_dds_client] Using transport:     udp
+INFO  [uxrce_dds_client] Agent IP:            127.0.0.1
+INFO  [uxrce_dds_client] Agent port:          8888
+INFO  [uxrce_dds_client] timesync converged: false
 INFO  [commander] Disarmed
 INFO  [commander] in failsafe: no
 TOPIC: vehicle_status
