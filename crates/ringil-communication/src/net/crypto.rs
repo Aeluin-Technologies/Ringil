@@ -51,8 +51,9 @@ impl PayloadEncryptor {
             anyhow::bail!("Payload too short, missing nonce or MAC");
         }
 
-        let nonce = Nonce::from_slice(&payload[..12]);
-        let ciphertext = &payload[12..];
+        let (prefix, ciphertext) =
+            payload.split_at_checked(12).context("missing nonce")?;
+        let nonce = Nonce::from_slice(prefix);
 
         let plaintext =
             self.cipher.decrypt(nonce, ciphertext).map_err(|_| {
@@ -65,5 +66,32 @@ impl PayloadEncryptor {
             .context("Failed to decode Protobuf frame")?;
 
         Ok(frame)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn authenticated_roundtrip_rejects_truncation_and_mutation() -> Result<()>
+    {
+        let codec = PayloadEncryptor::new(&[5; 32]);
+        let frame = RingilFrame {
+            source_node_id: 17,
+            ..Default::default()
+        };
+        let mut bytes = codec.encrypt(&frame)?;
+        assert_eq!(codec.decrypt(&bytes)?, frame);
+        for size in 0..bytes.len() {
+            assert!(
+                codec
+                    .decrypt(bytes.get(..size).context("invalid test prefix")?)
+                    .is_err()
+            );
+        }
+        *bytes.last_mut().context("missing tag")? ^= 1;
+        assert!(codec.decrypt(&bytes).is_err());
+        Ok(())
     }
 }
