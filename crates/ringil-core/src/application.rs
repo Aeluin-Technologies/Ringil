@@ -127,6 +127,10 @@ impl Pipeline {
         &self.stream.source_hash
     }
 
+    pub fn ingress_owner(&self) -> &galadril_ontology::SymbolRef {
+        self.rules.ingress.owner()
+    }
+
     pub fn process(&mut self, reading: Reading) -> Result<Event> {
         let state = self.stream.evaluate(reading.timestamp_ns(), |_| {
             self.rules.classify(reading)
@@ -141,15 +145,20 @@ impl Pipeline {
 
 #[test]
 fn rejected_fact_releases_worker_and_preserves_watermark() -> Result<()> {
+    use std::time::Duration;
     let source = SOURCE.replace("derive BelowRange", "invariant SensorCeiling on Observation { millicelsius <= 52000 } derive BelowRange");
     let rules = Rules::compile(&source)?;
     let mut pipeline = Pipeline {
         stream: Stream::admit(Pipeline::BUDGET, "thermal", rules.digest)?,
         rules,
     };
-    pipeline.process(Reading::new(1, 21.0)?)?;
-    assert!(pipeline.process(Reading::new(3, 53.0)?).is_err());
-    let corrected = Reading::new(2, 52.0)?;
+    pipeline.process(Reading::new(1, 21.0, Duration::ZERO)?)?;
+    assert!(
+        pipeline
+            .process(Reading::new(3, 53.0, Duration::ZERO)?)
+            .is_err()
+    );
+    let corrected = Reading::new(2, 52.0, Duration::ZERO)?;
     assert_eq!(pipeline.process(corrected)?.reading, corrected);
     assert!(pipeline.process(corrected).is_err());
     Ok(())

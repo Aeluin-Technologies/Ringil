@@ -1,4 +1,4 @@
-ontology ringil.telemetry version "1.1.0" {
+ontology ringil.telemetry version "2.0.0" {
     entity Drone { key serial: String; }
     entity Sensor {
         key serial: String;
@@ -35,7 +35,7 @@ ontology ringil.telemetry version "1.1.0" {
     invariant BatteryRange on Telemetry { battery_percent <= 100 }
     entity OperationalConstraint {
         field sensor: Ref<Sensor>;
-        field max_age_ms: u32;
+        field queue_age_ns: u64;
     }
-    invariant BoundedAge on OperationalConstraint { max_age_ms > 0 }
+    invariant BoundedAge on OperationalConstraint { queue_age_ns <= 250000000 }
 }

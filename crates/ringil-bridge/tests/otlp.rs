@@ -28,6 +28,7 @@ use tonic::{Request, Response, Status};
 struct Evidence {
     spans: Vec<Span>,
     counters: Vec<(String, i64)>,
+    queue_ages: Vec<(u64, f64, f64)>,
     warnings: Vec<Vec<u8>>,
 }
 
@@ -92,6 +93,15 @@ impl MetricsService for Receiver {
             .flat_map(|resource| resource.scope_metrics)
             .flat_map(|scope| scope.metrics)
         {
+            if metric.name == "ringil.thermal.queue_age"
+                && let Some(Data::Histogram(histogram)) = &metric.data
+            {
+                for point in &histogram.data_points {
+                    if let (Some(min), Some(max)) = (point.min, point.max) {
+                        evidence.queue_ages.push((point.count, min, max));
+                    }
+                }
+            }
             if let Some(Data::Sum(sum)) = metric.data {
                 for point in sum.data_points {
                     if let Some(Value::AsInt(count)) = point.value {
@@ -203,6 +213,37 @@ async fn exported_observations_preserve_parentage_and_correlated_warnings()
     if std::env::var("RINGIL_TRACE_SIH").as_deref() == Ok("1") {
         check_chain(&collect(live).await?.spans)?;
     }
+    if std::env::var("RINGIL_TRACE_LYRICAL").as_deref() == Ok("1") {
+        check_thermal().await?;
+    }
+    Ok(())
+}
+
+async fn check_thermal() -> Result<()> {
+    let report = collect(|port| {
+        let result = Command::new("python3")
+            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+            .args(["-B", "tests/lyrical.py"])
+            .env("RINGIL_LYRICAL_OTLP_PORT", port.to_string())
+            .env("RINGIL_BRIDGE", env!("CARGO_BIN_EXE_ringil-bridge"))
+            .status()?;
+        anyhow::ensure!(result.success(), "Lyrical fixture failed: {result}");
+        Ok(())
+    })
+    .await?;
+    assert_eq!(
+        report
+            .spans
+            .iter()
+            .filter(|s| s.name == "ringil.thermal.tick")
+            .count(),
+        300
+    );
+    let &(count, min, max) =
+        report.queue_ages.last().context("missing queue metrics")?;
+    println!("Thermal queue age count={count} min_s={min} max_s={max}");
+    assert_eq!(count, 30);
+    assert!(0.0 < min && min <= max && max <= 0.250);
     Ok(())
 }
 

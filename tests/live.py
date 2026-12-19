@@ -14,6 +14,7 @@ import tarfile
 import tempfile
 import time
 
+from lyrical import local_telemetry
 from px4_observer import BODY, HEADER, inspect_cdr
 from px4_native import bundle, capture, verify
 
@@ -133,10 +134,7 @@ def environment(work, port=None):
     policy = Path("infrastructure/nix/modules/ringil/dora-loopback.json").resolve(strict=True)
     env = dict(HOME=str(work), PATH=os.defpath, RINGIL_SIH_DIR=str(work),
                 DORA_ZENOH_MULTICAST="off", DORA_ZENOH_CONFIG_OVERLAY=str(policy))
-    if port is not None:
-        if type(port) is not int or not 1 <= port <= 65535:
-            raise ValueError("Invalid local OTLP port")
-        env.update(OTEL_EXPORTER_OTLP_ENDPOINT=f"http://127.0.0.1:{port}", RUST_LOG="info")
+    env.update(local_telemetry(port))
     return env
 
 

@@ -4,11 +4,16 @@ use std::num::NonZeroU64;
 pub struct Reading {
     timestamp_ns: NonZeroU64,
     millicelsius: i32,
+    queue_age_ns: u64,
 }
 
 impl Reading {
     /// Rejects unset timestamps and values outside the sensor's physical domain.
-    pub fn new(timestamp_ns: u64, celsius: f64) -> anyhow::Result<Self> {
+    pub fn new(
+        timestamp_ns: u64,
+        celsius: f64,
+        queue_age: std::time::Duration,
+    ) -> anyhow::Result<Self> {
         anyhow::ensure!(
             (-273.15..=1000.0).contains(&celsius),
             "temperature outside sensor domain"
@@ -16,12 +21,18 @@ impl Reading {
         Ok(Self {
             timestamp_ns: NonZeroU64::new(timestamp_ns)
                 .ok_or_else(|| anyhow::anyhow!("unset timestamp"))?,
+            queue_age_ns: queue_age.as_nanos().try_into()?,
             millicelsius: (celsius * 1000.0).round() as i32,
         })
     }
 
     pub const fn timestamp_ns(self) -> u64 {
         self.timestamp_ns.get()
+    }
+
+    /// Local time from ingress to dequeue, independent of the source clock.
+    pub const fn queue_age_ns(self) -> u64 {
+        self.queue_age_ns
     }
 
     pub const fn millicelsius(self) -> i32 {

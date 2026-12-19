@@ -25,7 +25,8 @@ pub fn measure(samples: usize) -> Result<Report> {
             2 => 25.0,
             _ => 61.0,
         };
-        let reading = Reading::new(index.try_into()?, celsius)?;
+        let reading =
+            Reading::new(index.try_into()?, celsius, Duration::ZERO)?;
         let before = Instant::now();
         let event = pipeline.process(std::hint::black_box(reading))?;
         latency.push(before.elapsed());
