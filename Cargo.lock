@@ -5006,6 +5006,7 @@ dependencies = [
  "imageproc",
  "nalgebra 0.35.0",
  "ndarray",
+ "opentelemetry",
  "ort",
  "ringil-core",
  "ringil-dora",

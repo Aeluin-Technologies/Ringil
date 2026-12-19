@@ -231,9 +231,9 @@ to these boundaries.
   decisions including fallible propagation, and uses executable lines where
   branch counts are unavailable. CRAP is `CC + CC² × (1 − coverage)³`.
   Unmeasured functions and scores above 30 fail the check. The 10–30 band
-  requires review. On ARM64 Darwin, 41 Rust tests and 22 Python tests passed.
-  LLVM covered 2,485 of 2,704 executable lines in crate source trees (91.9%,
-  including inline tests and excluding examples). Of 154 functions, zero were unmapped, 14 scored 10–30,
+  requires review. On ARM64 Darwin, 44 Rust tests and 22 Python tests passed.
+  LLVM covered 2,579 of 2,799 executable lines in crate source trees (92.1%,
+  including inline tests and excluding examples). Of 161 functions, zero were unmapped, 14 scored 10–30,
   and none exceeded 30. The highest score was 26 for the wire class match.
   Review priorities include the binary embedding codec and input error
   handling. Linux-only manual FFmpeg video rendering was not exercised.
@@ -300,6 +300,39 @@ from the repository root and export `MODEL_DIR="$PWD/models"` in the
 development shell. The installer refuses digest mismatch and existing
 destinations. It does not fetch identity models. Actual detector accuracy,
 real embedding models, TensorRT execution and GPU load remain unqualified.
+
+### Tracker saturation
+
+The [ByteTrack adapter](../crates/ringil-perception/src/tracking/bytetrack.rs)
+admits at most 300 detections per frame, matching the maximum accepted ONNX
+output. Its update returns an error before advancing the frame if the input
+exceeds that limit or counters cannot advance safely. The active set retains
+at most 300 tracks. The lost history keeps the 300 most recently matched
+tracks within the existing 180-frame time limit. This one-frame capacity
+is an embedded memory choice. Under churn it shortens the reacquisition
+window and a returning object may receive a new ID. Evictions increment
+`ringil.perception.tracks.evicted` without emitting a duplicate track loss.
+
+Before the change, three successive disjoint groups of 300 detections
+already retained 600 lost tracks. The stress test now keeps the most recent
+300, verifies that their IDs survive reacquisition and checks oversized
+input rejection. A second test drives 600 tracks against 300 detections.
+The 180,000 candidate slots occupy 1,440,000 bytes and their vector does
+not grow during this trial. Other buffers and allocator overhead are extra.
+
+```sh
+cargo test --workspace --locked --offline --lib \
+  --config profile.test.package.ringil-perception.opt-level=3 \
+  association_capacity -- --nocapture
+```
+
+With only the perception package optimized in the test profile on ARM64
+Darwin, 100 invocations of the resulting test executable gave 0.861 ms
+p50, 0.925 ms p95 and 0.951 ms p99 for the third tracker update. The peak
+RSS of the test process across these runs was 8,650,752 bytes measured
+with `/usr/bin/time -l`. Many synthetic boxes have identical costs, so the
+sort is favorable. These figures bound neither latency in varied scenes
+nor end-to-end inference time. The unoptimized trial took 57.34 ms.
 
 ## Flight stack and distribution decisions
 

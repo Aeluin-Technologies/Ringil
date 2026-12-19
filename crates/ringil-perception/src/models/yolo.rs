@@ -39,7 +39,7 @@ impl YoloDetector {
                         .dtype()
                         .tensor_shape()
                         .context("missing output shape")?,
-                    [1, 1..=300, 6]
+                    [1, rows, 6] if (1..=crate::MAX_DETECTIONS as i64).contains(&rows)
                 ),
             "expected fixed FP32 end-to-end output"
         );

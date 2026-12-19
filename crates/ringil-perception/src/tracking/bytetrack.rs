@@ -1,7 +1,6 @@
-//! Byterack model handler.
-//! Combines Kalman Filtering, IoU Matching, and ByteTrack logic.
+//! Bounded ByteTrack association for a single camera stream.
 
-use std::collections::HashSet;
+use crate::MAX_DETECTIONS;
 
 use nalgebra::{SMatrix, SVector};
 
@@ -275,11 +274,17 @@ impl STrack {
     }
 }
 
-/// ByteTrack core manager.
+// One active and one recently lost full frame bound the Cartesian product.
+// Nonnegative IoU costs sort by their binary32 bits with deterministic ties.
+const MAX_POOL: usize = MAX_DETECTIONS * 2;
+const _: () = assert!(MAX_POOL <= u16::MAX as usize);
+type Candidate = (u32, u16, u16);
+
 pub struct ByteTrack {
-    pub tracked_stracks: Vec<STrack>,
-    pub lost_stracks: Vec<STrack>,
-    pub lost_ids: HashSet<u64>,
+    tracked_stracks: Vec<STrack>,
+    lost_stracks: Vec<STrack>,
+    lost_ids: Vec<u64>,
+    evicted: usize,
     frame_id: usize,
     track_buffer: usize,
     track_thresh: f32,
@@ -290,7 +295,7 @@ pub struct ByteTrack {
     det_high_cache: Vec<STrack>,
     det_low_cache: Vec<STrack>,
     pool_cache: Vec<STrack>,
-    candidates: Vec<(f32, usize, usize)>,
+    candidates: Vec<Candidate>,
 }
 
 impl ByteTrack {
@@ -301,9 +306,10 @@ impl ByteTrack {
         det_thresh: f32,
     ) -> Self {
         Self {
-            tracked_stracks: Vec::new(),
-            lost_stracks: Vec::new(),
-            lost_ids: HashSet::new(),
+            tracked_stracks: Vec::with_capacity(MAX_DETECTIONS),
+            lost_stracks: Vec::with_capacity(MAX_DETECTIONS),
+            lost_ids: Vec::with_capacity(MAX_DETECTIONS),
+            evicted: 0,
             frame_id: 0,
             track_buffer,
             track_thresh,
@@ -311,20 +317,57 @@ impl ByteTrack {
             det_thresh,
             kalman_filter: KalmanFilter::new(),
             next_id: 1,
-            det_high_cache: Vec::with_capacity(32),
-            det_low_cache: Vec::with_capacity(32),
-            pool_cache: Vec::with_capacity(64),
-            candidates: Vec::with_capacity(256),
+            det_high_cache: Vec::with_capacity(MAX_DETECTIONS),
+            det_low_cache: Vec::with_capacity(MAX_DETECTIONS),
+            pool_cache: Vec::with_capacity(MAX_POOL),
+            candidates: Vec::with_capacity(MAX_POOL * MAX_DETECTIONS),
         }
     }
 
-    /// Process a new frame of detections.
+    pub fn lost_ids(&self) -> &[u64] {
+        &self.lost_ids
+    }
+
+    pub fn evicted(&self) -> usize {
+        self.evicted
+    }
+
+    /// Reject unrepresentable frames before modifying track state or identifiers.
     pub fn update(
         &mut self,
         detections: &[([f32; 4], f32, i64)],
-    ) -> &[STrack] {
-        self.frame_id += 1;
+    ) -> eyre::Result<&[STrack]> {
+        eyre::ensure!(
+            detections.len() <= MAX_DETECTIONS,
+            "detector row budget exceeded"
+        );
+        eyre::ensure!(
+            self.next_id
+                .checked_add(u64::try_from(detections.len())?)
+                .is_some(),
+            "track identifiers exhausted"
+        );
+        self.frame_id = self
+            .frame_id
+            .checked_add(1)
+            .ok_or_else(|| eyre::eyre!("frame counter exhausted"))?;
         self.lost_ids.clear();
+        self.evicted = 0;
+        self.partition(detections);
+        self.pool_cache.append(&mut self.tracked_stracks);
+        self.pool_cache.append(&mut self.lost_stracks);
+        for track in &mut self.pool_cache {
+            track.predict(&self.kalman_filter);
+        }
+        self.associate(false);
+        if !self.det_low_cache.is_empty() {
+            self.associate(true);
+        }
+        self.commit_matches();
+        Ok(&self.tracked_stracks)
+    }
+
+    fn partition(&mut self, detections: &[([f32; 4], f32, i64)]) {
         self.det_high_cache.clear();
         self.det_low_cache.clear();
         for &(tlwh, score, class_id) in detections {
@@ -342,13 +385,11 @@ impl ByteTrack {
                 self.det_low_cache.push(STrack::new(tlwh, score, class_id));
             }
         }
-        self.pool_cache.append(&mut self.tracked_stracks);
-        self.pool_cache.append(&mut self.lost_stracks);
-        for track in &mut self.pool_cache {
-            track.predict(&self.kalman_filter);
-        }
-        self.associate(false);
-        self.associate(true);
+    }
+
+    /// Active tracks precede the lost history, preserving most recent matches
+    /// first. Evicting an older lost track must never emit a second loss.
+    fn commit_matches(&mut self) {
         for mut track in self.pool_cache.drain(..) {
             if track.frame_id == self.frame_id {
                 self.tracked_stracks.push(track);
@@ -356,10 +397,14 @@ impl ByteTrack {
             }
             if track.state != TrackState::Lost {
                 track.mark_lost();
-                self.lost_ids.insert(track.track_id);
+                self.lost_ids.push(track.track_id);
             }
             if self.frame_id - track.frame_id <= self.track_buffer {
-                self.lost_stracks.push(track);
+                if self.lost_stracks.len() < MAX_DETECTIONS {
+                    self.lost_stracks.push(track);
+                } else {
+                    self.evicted += 1;
+                }
             }
         }
         for mut track in
@@ -369,7 +414,6 @@ impl ByteTrack {
             self.next_id += 1;
             self.tracked_stracks.push(track);
         }
-        &self.tracked_stracks
     }
 
     /// The second pass may maintain an active identity but cannot resurrect
@@ -381,27 +425,27 @@ impl ByteTrack {
             (&mut self.det_high_cache, self.match_thresh)
         };
         self.candidates.clear();
-        for (r, track) in self.pool_cache.iter().enumerate() {
+        for (r, track) in (0u16..).zip(&self.pool_cache) {
             if track.frame_id == self.frame_id
                 || secondary && track.state != TrackState::Tracked
             {
                 continue;
             }
-            for (c, detection) in detections.iter().enumerate() {
+            for (c, detection) in (0u16..).zip(detections.iter()) {
                 if track.class_id == detection.class_id {
                     let cost = 1.0 - iou(&track.tlwh, &detection.tlwh);
                     if cost <= threshold {
-                        self.candidates.push((cost, r, c));
+                        self.candidates.push((cost.to_bits(), r, c));
                     }
                 }
             }
         }
-        self.candidates
-            .sort_unstable_by_key(|&(cost, r, c)| (cost.to_bits(), r, c));
+        self.candidates.sort_unstable();
         for &(_, r, c) in &self.candidates {
-            if let (Some(track), Some(detection)) =
-                (self.pool_cache.get_mut(r), detections.get_mut(c))
-                && track.frame_id != self.frame_id
+            if let (Some(track), Some(detection)) = (
+                self.pool_cache.get_mut(usize::from(r)),
+                detections.get_mut(usize::from(c)),
+            ) && track.frame_id != self.frame_id
                 && !detection.is_activated
             {
                 track.update(detection, self.frame_id, &self.kalman_filter);
@@ -419,10 +463,10 @@ mod tests {
         let mut tracker = ByteTrack::new(0.5, 2, 0.8, 0.1);
         let bounds = [1., 1., 20., 30.];
         let first = tracker
-            .update(&[(bounds, 0.9, 0)])
+            .update(&[(bounds, 0.9, 0)])?
             .first()
             .map(|t| t.track_id);
-        let next = tracker.update(&[(bounds, 0.9, 1)]);
+        let next = tracker.update(&[(bounds, 0.9, 1)])?;
         let a = first.ok_or_else(|| eyre::eyre!("missing track"))?;
         let b = next
             .first()
@@ -436,35 +480,100 @@ mod tests {
 
 #[test]
 fn low_score_reacquisition_reuses_active_track_without_resurrecting_lost_track()
- {
+-> eyre::Result<()> {
     let mut tracker = ByteTrack::new(0.5, 2, 0.8, 0.1);
     let bounds = [1., 1., 20., 30.];
     assert_eq!(
         tracker
-            .update(&[(bounds, 0.9, 0)])
+            .update(&[(bounds, 0.9, 0)])?
             .first()
             .map(|t| t.track_id),
         Some(1)
     );
     assert_eq!(
         tracker
-            .update(&[(bounds, 0.3, 0)])
+            .update(&[(bounds, 0.3, 0)])?
             .first()
             .map(|t| t.track_id),
         Some(1)
     );
-    assert!(tracker.update(&[]).is_empty());
-    assert!(tracker.update(&[(bounds, 0.3, 0)]).is_empty());
+    assert!(tracker.update(&[])?.is_empty());
+    assert!(tracker.update(&[(bounds, 0.3, 0)])?.is_empty());
     assert_eq!(
         tracker
-            .update(&[(bounds, 0.9, 0)])
+            .update(&[(bounds, 0.9, 0)])?
             .first()
             .map(|t| t.track_id),
         Some(1)
     );
     assert!(
         tracker
-            .update(&[([0., 0., f32::NAN, 1.], 0.9, 0)])
+            .update(&[([0., 0., f32::NAN, 1.], 0.9, 0)])?
             .is_empty()
     );
+    Ok(())
+}
+
+#[test]
+fn saturation_reclaims_oldest_tracks_before_reacquisition() -> eyre::Result<()>
+{
+    let mut tracker = ByteTrack::new(0.5, 180, 0.8, 0.1);
+    let crowd = |left| [([left, 1., 10., 10.], 0.9, 0); 300];
+    for left in [0., 8., 20.] {
+        assert_eq!(tracker.update(&crowd(left))?.len(), 300);
+    }
+    assert_eq!(tracker.lost_stracks.len(), 300);
+    assert_eq!(tracker.lost_ids.len(), 300);
+    assert!(tracker.lost_stracks.iter().all(|t| t.frame_id == 2));
+    assert_eq!(tracker.evicted(), 300);
+    let recovered = tracker.update(&crowd(8.))?;
+    assert_eq!(recovered.len(), 300);
+    assert!(recovered.iter().all(|t| (301..=600).contains(&t.track_id)));
+    assert_eq!(tracker.evicted(), 0);
+    Ok(())
+}
+
+#[test]
+fn association_capacity_holds_the_densest_admitted_frame() -> eyre::Result<()>
+{
+    use std::time::Instant;
+    let mut tracker = ByteTrack::new(0.5, 180, 0.8, 0.1);
+    let reserved = tracker.candidates.capacity();
+    let crowd = |left| [([left, 1., 10., 10.], 0.9, 0); 300];
+    tracker.update(&crowd(0.))?;
+    tracker.update(&crowd(8.))?;
+    let start = Instant::now();
+    let current = tracker.update(&crowd(4.))?;
+    let elapsed = start.elapsed();
+    assert_eq!(current.len(), 300);
+    assert!(current.iter().all(|t| (301..=600).contains(&t.track_id)));
+    assert_eq!(tracker.candidates.len(), 180_000);
+    assert_eq!(tracker.candidates.capacity(), reserved);
+    assert_eq!(reserved, 180_000);
+    assert_eq!(std::mem::size_of::<Candidate>(), 8);
+    eprintln!(
+        "dense matches: {elapsed:?}, candidate bytes: {}",
+        reserved * std::mem::size_of::<Candidate>()
+    );
+    Ok(())
+}
+
+#[test]
+fn oversized_frames_and_exhausted_ids_leave_the_tracker_unchanged()
+-> eyre::Result<()> {
+    let mut tracker = ByteTrack::new(0.5, 180, 0.8, 0.1);
+    let detection = ([1., 1., 10., 10.], 0.9, 0);
+    tracker.update(&[detection])?;
+    assert!(tracker.update(&[detection; 301]).is_err());
+    assert_eq!(tracker.frame_id, 1);
+    assert_eq!(
+        tracker.update(&[detection])?.first().map(|t| t.track_id),
+        Some(1)
+    );
+    tracker.next_id = u64::MAX;
+    assert!(tracker.update(&[detection]).is_err());
+    assert_eq!(tracker.frame_id, 2);
+    tracker.frame_id = usize::MAX;
+    assert!(tracker.update(&[]).is_err());
+    Ok(())
 }
