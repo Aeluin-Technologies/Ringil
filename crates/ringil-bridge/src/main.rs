@@ -1,42 +1,65 @@
-mod config;
-
-use mimalloc::MiMalloc;
-
-#[global_allocator]
-static GLOBAL: MiMalloc = MiMalloc;
-
-use anyhow::Result;
-use ringil_perception::InstinctEvent;
-use tokio::sync::mpsc;
-use tracing_subscriber::{
-    EnvFilter, layer::SubscriberExt, util::SubscriberInitExt,
+use anyhow::{Context as _, Result};
+use dora_ros2_bridge::{
+    dora_message::descriptor::RmwZenohCompatibility,
+    transport::zenoh::{Context, ContextOptions},
 };
+use galadril_telemetry::{ConfigureTelemetry, TelemetryConfig};
+use ringil_bridge::{dora, ros::TemperatureTopic};
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    let level = if cfg!(debug_assertions) {
-        "debug"
-    } else {
-        "info"
-    };
-
-    let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-        format!("ringil_daemon={level},ringil_perception={level}").into()
-    });
-
-    tracing_subscriber::registry()
-        .with(env_filter)
-        .with(tracing_subscriber::fmt::layer())
-        .init();
-
-    let _config = config::AppConfig::load_from_file("config.toml")?;
-    tracing::info!("configuration loaded");
-
-    let (_event_tx, mut event_rx) = mpsc::channel::<InstinctEvent>(32);
-
-    while let Some(event) = event_rx.recv().await {
-        tracing::debug!(?event, "received event");
+fn main() -> Result<()> {
+    if let Some(arg) = std::env::args().nth(1) {
+        anyhow::ensure!(
+            arg == "--simulate" && std::env::args().len() == 2,
+            "expected --simulate"
+        );
+        println!("{:?}", ringil_bridge::simulation::measure(300_000)?);
+        return Ok(());
     }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let _guard = runtime.enter();
+    let otlp = std::env::var_os("OTEL_EXPORTER_OTLP_ENDPOINT").is_some();
+    let telemetry = if otlp {
+        Some(
+            TelemetryConfig::Binary {
+                name: "ringil-bridge",
+                version: env!("CARGO_PKG_VERSION"),
+            }
+            .configure()?,
+        )
+    } else {
+        tracing_subscriber::fmt()
+            .with_target(false)
+            .try_init()
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        None
+    };
+    let result = run(&runtime);
+    if let Some(telemetry) = telemetry {
+        telemetry.shutdown()?;
+    }
+    result
+}
 
-    Ok(())
+fn run(runtime: &tokio::runtime::Runtime) -> Result<()> {
+    let config_uri = std::env::var("ZENOH_SESSION_CONFIG_URI")
+        .context("missing Zenoh session policy")?;
+    let domain_id = std::env::var("ROS_DOMAIN_ID")?.parse::<u16>()?.into();
+    let topic =
+        TemperatureTopic::new(domain_id, RmwZenohCompatibility::Rep2016)?;
+    let context = runtime.block_on(Context::open(ContextOptions {
+        domain_id,
+        config_uri: Some(config_uri),
+    }))?;
+    let node = runtime.block_on(context.create_node(
+        &context.zid(),
+        "1",
+        "/",
+        "/ringil",
+        "analysis",
+    ))?;
+    let subscription = runtime.block_on(topic.subscribe(&node))?;
+    dora::run(|| topic.latest(&subscription))
 }

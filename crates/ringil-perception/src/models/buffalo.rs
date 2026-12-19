@@ -7,8 +7,8 @@ mod warp;
 
 use std::path::Path;
 
-use detection::{distance2bbox, distance2kps, nms};
-use eyre::{Context, Result};
+use detection::{decode, nms};
+use eyre::{Context, ContextCompat, Result};
 use image::{DynamicImage, Rgba32FImage};
 use ort::inputs;
 use ort::session::Session;
@@ -21,20 +21,19 @@ use warp::{umeyama, warp_into};
 pub struct BuffaloExtractor {
     det_10g: Session,
     w600k_r50: Session,
-    _2d106det: Option<Session>,
-    _1k3d68: Option<Session>,
 }
 
 impl BuffaloExtractor {
     // Initializes the ONNX sessions.
     pub fn new(models_dir: impl AsRef<Path>) -> Result<Self> {
         let path = models_dir.as_ref();
+        let environment = ort::init().build()?;
         let build = |file: &str| -> Result<Session> {
-            Session::builder()?
+            Session::builder(&environment)?
                 .with_optimization_level(GraphOptimizationLevel::Level3)
-                .unwrap()
+                .map_err(|error| eyre::eyre!("{error}"))?
                 .with_intra_threads(4)
-                .unwrap()
+                .map_err(|error| eyre::eyre!("{error}"))?
                 .commit_from_file(path.join(file))
                 .with_context(|| format!("Failed to load model: {file}"))
         };
@@ -42,8 +41,6 @@ impl BuffaloExtractor {
         Ok(Self {
             det_10g: build("det_10g.onnx")?,
             w600k_r50: build("w600k_r50.onnx")?,
-            _2d106det: build("2d106det.onnx").ok(),
-            _1k3d68: build("1k3d68.onnx").ok(),
         })
     }
 
@@ -88,9 +85,9 @@ impl BuffaloExtractor {
                     .powi(2)
                     + ((((b.bbox.1 + b.bbox.3) / 2.0) * scale_y) - track_cy)
                         .powi(2);
-                dist_a.partial_cmp(&dist_b).unwrap()
+                dist_a.total_cmp(&dist_b)
             })
-            .unwrap();
+            .context("missing face")?;
 
         // Map keypoints back to the original image dimensions.
         let scaled_kps =
@@ -98,7 +95,8 @@ impl BuffaloExtractor {
 
         // Align and crop the 112x112 facial region.
         let original_rgba = image.to_rgba32f();
-        let face_crop = Self::crop_and_align(&original_rgba, &scaled_kps, 112);
+        let face_crop =
+            Self::crop_and_align(&original_rgba, &scaled_kps, 112)?;
 
         let emb_tensor = image_to_tensor_rgba32f(&face_crop);
         self.run_embedding(emb_tensor)
@@ -113,44 +111,32 @@ impl BuffaloExtractor {
         let outputs = self.det_10g.run(inputs![Value::from_array(tensor)?])?;
         let mut result = Vec::with_capacity(32);
 
-        let strides = [8, 16, 32];
-        let limits = [12800, 3200, 800]; // Anchors per stride grid
-
-        for (i, (&stride, &limit)) in
-            strides.iter().zip(limits.iter()).enumerate()
+        eyre::ensure!(outputs.len() == 9, "invalid detector output count");
+        for (i, (stride, limit)) in
+            [(8, 12800), (16, 3200), (32, 800)].into_iter().enumerate()
         {
-            // Reconstruct 2D arrays from the flat slices returned by ONNX.
-            let (s_shape, s_data) = outputs[i].try_extract_tensor::<f32>()?;
-            let scores = ndarray::ArrayView2::from_shape(
-                (s_shape[0] as usize, s_shape[1] as usize),
-                s_data,
-            )?;
-
-            let (b_shape, b_data) =
-                outputs[i + 3].try_extract_tensor::<f32>()?;
-            let bboxes = ndarray::ArrayView2::from_shape(
-                (b_shape[0] as usize, b_shape[1] as usize),
-                b_data,
-            )?
-            .into_dyn();
-
-            let (k_shape, k_data) =
-                outputs[i + 6].try_extract_tensor::<f32>()?;
-            let kpsses = ndarray::ArrayView2::from_shape(
-                (k_shape[0] as usize, k_shape[1] as usize),
-                k_data,
-            )?
-            .into_dyn();
-
-            // Decode predictions mapping to bounding boxes and landmarks.
-            for idx in 0..limit {
-                let score = scores[[idx, 0]];
+            let scores = outputs.values().nth(i).context("missing scores")?;
+            let boxes =
+                outputs.values().nth(i + 3).context("missing boxes")?;
+            let points =
+                outputs.values().nth(i + 6).context("missing landmarks")?;
+            let (ss, scores) = scores.try_extract_tensor::<f32>()?;
+            let (bs, boxes) = boxes.try_extract_tensor::<f32>()?;
+            let (ps, points) = points.try_extract_tensor::<f32>()?;
+            eyre::ensure!(
+                **ss == [limit, 1]
+                    && **bs == [limit, 4]
+                    && **ps == [limit, 10],
+                "invalid detector shape"
+            );
+            for (index, ((&score, bbox), kps)) in scores
+                .iter()
+                .zip(boxes.as_chunks::<4>().0)
+                .zip(points.as_chunks::<10>().0)
+                .enumerate()
+            {
                 if score > thresh {
-                    result.push(Face {
-                        score,
-                        bbox: distance2bbox(idx, stride, &bboxes),
-                        keypoints: distance2kps(idx, stride, &kpsses),
-                    });
+                    result.push(decode(index, stride, bbox, kps, score)?);
                 }
             }
         }
@@ -164,9 +150,15 @@ impl BuffaloExtractor {
     ) -> Result<Vec<f32>> {
         let outputs =
             self.w600k_r50.run(inputs![Value::from_array(tensor)?])?;
-        let (_, data) = outputs[0].try_extract_tensor::<f32>()?;
+        let embedding =
+            outputs.values().next().context("missing embedding")?;
+        let (_, data) = embedding.try_extract_tensor::<f32>()?;
 
-        Ok(data[..512].to_vec())
+        eyre::ensure!(
+            data.len() == 512 && data.iter().all(|v| v.is_finite()),
+            "invalid embedding"
+        );
+        Ok(data.to_vec())
     }
 
     // Calculates the Kabsch-Umeyama affine matrix and warps the target face
@@ -175,10 +167,10 @@ impl BuffaloExtractor {
         image: &Rgba32FImage,
         keypoints: &[(f32, f32); 5],
         size: u32,
-    ) -> Rgba32FImage {
-        let matrix = umeyama(keypoints, &ARCFACE_DST);
+    ) -> Result<Rgba32FImage> {
+        let matrix = umeyama(keypoints, &ARCFACE_DST)?;
         let mut output = Rgba32FImage::new(size, size);
-        warp_into(image, matrix, &mut output);
-        output
+        warp_into(image, matrix, &mut output)?;
+        Ok(output)
     }
 }

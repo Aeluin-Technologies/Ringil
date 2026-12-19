@@ -4,17 +4,39 @@ members = [
     "crates/ringil-bridge",
     "crates/ringil-communication",
     "crates/ringil-perception",
-    # "crates/ringil-spirit",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-license = ""
+license-file = "LICENSE"
 repository = "https://github.com/RealHinome/Ringil"
 
 [workspace.dependencies]
 flume = "0.12"
+dora-node-api = { version = "=1.2.0", default-features = false, features = ["arrow-v59"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tracing = "0.1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+unfulfilled_lint_expectations = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+indexing_slicing = "deny"
+let_underscore_must_use = "deny"
+await_holding_lock = "deny"
+
+[profile.dev]
+debug = 0
+incremental = false
 
 [profile.release]
 opt-level = 3

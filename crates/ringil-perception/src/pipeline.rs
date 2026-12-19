@@ -9,7 +9,7 @@ use image::DynamicImage;
 use crate::events::{InstinctEvent, ObjectClass, OrientedBoundingBox};
 use crate::models::buffalo::BuffaloExtractor;
 use crate::models::yolo::YoloDetector;
-use crate::tracking::bytetrack::{ByteTrack, TrackState};
+use crate::tracking::bytetrack::ByteTrack;
 
 struct BuffaloJob {
     track_id: u64,
@@ -31,10 +31,10 @@ impl InstinctPipeline {
     pub fn new() -> Result<Self> {
         let yolo = YoloDetector::new(get_model_path("yolo26s.onnx"))
             .context("Failed to load YOLO model")?;
-        let tracker = ByteTrack::new(0.5, 180, 0.8, 0.6);
+        let tracker = ByteTrack::new(0.5, 180, 0.8, 0.1);
 
         let (buffalo_tx, rx) = flume::bounded(16);
-        let (tx, buffalo_rx) = flume::unbounded();
+        let (tx, buffalo_rx) = flume::bounded(16);
 
         Self::spawn_buffalo_worker(rx, tx);
 
@@ -44,7 +44,7 @@ impl InstinctPipeline {
             buffalo_tx,
             buffalo_rx,
             tracking_cache: Vec::with_capacity(32),
-            buffalo_enabled: true,
+            buffalo_enabled: false,
         })
     }
 
@@ -95,19 +95,26 @@ impl InstinctPipeline {
                 });
 
                 if self.buffalo_enabled
-                    && track.state == TrackState::New
+                    && track.tracklet_len == 0
                     && track.is_activated
-                {
-                    let _ = self.buffalo_tx.try_send(BuffaloJob {
+                    && let Err(err) = self.buffalo_tx.try_send(BuffaloJob {
                         track_id: track.track_id,
                         full_image: Arc::clone(&shared_image),
                         bbox: track.tlwh,
-                    });
+                    })
+                {
+                    tracing::warn!(
+                        disconnected = matches!(
+                            err,
+                            flume::TrySendError::Disconnected(_)
+                        ),
+                        "embedding work rejected"
+                    );
                 }
             }
         }
 
-        for lost_id in self.tracker.get_lost_track_ids() {
+        for &lost_id in &self.tracker.lost_ids {
             events.push(InstinctEvent::TrackLost(lost_id));
         }
 
@@ -154,12 +161,20 @@ impl InstinctPipeline {
 
                     match buffalo.extract(&cropped, bbox_placeholder) {
                         Ok(embedding) => {
-                            let _ = event_tx.send(
+                            if let Err(err) = event_tx.try_send(
                                 InstinctEvent::PersonIdentityExtracted {
                                     track_id: job.track_id,
                                     embedding,
                                 },
-                            );
+                            ) {
+                                if matches!(
+                                    err,
+                                    flume::TrySendError::Disconnected(_)
+                                ) {
+                                    break;
+                                }
+                                tracing::warn!("embedding queue saturated");
+                            }
                         },
                         Err(err) => {
                             tracing::debug!(

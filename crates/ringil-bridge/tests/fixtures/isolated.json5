@@ -1,0 +1,6 @@
+{
+  mode: "peer",
+  scouting: { multicast: { enabled: false }, gossip: { enabled: false } },
+  connect: { endpoints: [] },
+  listen: { endpoints: [] }
+}

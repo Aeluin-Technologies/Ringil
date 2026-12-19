@@ -30,32 +30,32 @@ pub fn fast_resize(
         .context("Failed to reconstruct RgbImage after resize")
 }
 
-// Converts RgbImage directly into a normalized NHWC Float32 tensor for ONNX.
-// Avoids intermediate image allocations.
+/// ONNX expects contiguous NCHW planes with values normalized to [-1, 1].
 pub fn image_to_tensor_rgb(img: &RgbImage) -> Array4<f32> {
-    let (width, height) = img.dimensions();
     let mut tensor =
-        Array4::<f32>::zeros((1, 3, height as usize, width as usize));
-
-    for (x, y, pixel) in img.enumerate_pixels() {
-        for c in 0..3 {
-            // Normalize to [-1.0, 1.0] expected by InsightFace models
-            tensor[[0, c, y as usize, x as usize]] =
-                (pixel[c] as f32 - 127.5) / 127.5;
+        Array4::zeros((1, 3, img.height() as usize, img.width() as usize));
+    for (channel, plane) in (0..3).zip(tensor.axis_iter_mut(ndarray::Axis(1)))
+    {
+        for (out, pixel) in plane
+            .into_iter()
+            .zip(img.as_raw().iter().skip(channel).step_by(3))
+        {
+            *out = (f32::from(*pixel) - 127.5) / 127.5;
         }
     }
     tensor
 }
 
-// Converts a cropped Rgba32FImage to an NHWC tensor.
 pub fn image_to_tensor_rgba32f(img: &Rgba32FImage) -> Array4<f32> {
-    let (width, height) = img.dimensions();
     let mut tensor =
-        Array4::<f32>::zeros((1, 3, height as usize, width as usize));
-
-    for (x, y, pixel) in img.enumerate_pixels() {
-        for c in 0..3 {
-            tensor[[0, c, y as usize, x as usize]] = (pixel[c] - 0.5) / 0.5;
+        Array4::zeros((1, 3, img.height() as usize, img.width() as usize));
+    for (channel, plane) in (0..3).zip(tensor.axis_iter_mut(ndarray::Axis(1)))
+    {
+        for (out, pixel) in plane
+            .into_iter()
+            .zip(img.as_raw().iter().skip(channel).step_by(4))
+        {
+            *out = (*pixel - 0.5) / 0.5;
         }
     }
     tensor

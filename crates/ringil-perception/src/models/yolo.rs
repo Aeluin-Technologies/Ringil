@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use crate::events::{ObjectClass, OrientedBoundingBox};
-use eyre::{Context, Result};
+use eyre::{Context, ContextCompat, Result};
 use image::DynamicImage;
 use ultralytics_inference::{Device, InferenceConfig, YOLOModel};
 
@@ -14,8 +14,11 @@ pub struct YoloDetector {
 impl YoloDetector {
     pub fn new(model_path: impl AsRef<Path>) -> Result<Self> {
         let config = InferenceConfig::new()
-            .with_device(Device::Cuda(0))
-            .with_device(Device::TensorRt(0))
+            .with_device(if cfg!(feature = "jetson") {
+                Device::TensorRt(0)
+            } else {
+                Device::Cpu
+            })
             .with_threads(4)
             .with_batch(1)
             .with_confidence(0.0)
@@ -47,17 +50,33 @@ impl YoloDetector {
                 let conf = boxes.conf();
                 let cls = boxes.cls();
 
-                for i in 0..boxes.len() {
+                eyre::ensure!(
+                    xywh.nrows() == conf.len() && conf.len() == cls.len(),
+                    "misaligned detections"
+                );
+                for ((row, &confidence), &class) in
+                    xywh.rows().into_iter().zip(conf).zip(cls)
+                {
+                    let &[cx, cy, width, height] = row
+                        .as_slice()
+                        .context("non-contiguous coordinates")?
+                    else {
+                        eyre::bail!("invalid box shape")
+                    };
+                    eyre::ensure!(
+                        class.is_finite() && class.fract() == 0.0,
+                        "invalid class"
+                    );
                     detections.push((
                         OrientedBoundingBox {
-                            cx: xywh[[i, 0]],
-                            cy: xywh[[i, 1]],
-                            width: xywh[[i, 2]],
-                            height: xywh[[i, 3]],
+                            cx,
+                            cy,
+                            width,
+                            height,
                             angle: 0.0,
                         },
-                        conf[i],
-                        ObjectClass::from(cls[i] as i64),
+                        confidence,
+                        ObjectClass::from(class as i64),
                     ));
                 }
             }

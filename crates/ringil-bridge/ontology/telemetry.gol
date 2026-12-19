@@ -1,0 +1,39 @@
+ontology ringil.telemetry version "1.0.0" {
+    entity Drone { key serial: String; }
+    entity Sensor {
+        key serial: String;
+        field drone: Ref<Drone>;
+        field frame_id: String;
+    }
+    entity Environment {
+        key location: String;
+        field altitude_m: f64;
+    }
+    entity Observation {
+        field sensor: Ref<Sensor>;
+        field environment: Option<Ref<Environment>>;
+        field timestamp_ns: u64;
+        field millicelsius: i32;
+        field cold: bool;
+        field hot: bool;
+    }
+    derive BelowRange on Observation.cold: bool = millicelsius < -20000;
+    derive AboveRange on Observation.hot: bool = millicelsius >= 60000;
+    enum ThermalState { Cold, Nominal, Hot }
+    entity ThermalEvent {
+        field observation: Ref<Observation>;
+        field state: ThermalState;
+        field source_sha256: String;
+    }
+    entity Telemetry {
+        field drone: Ref<Drone>;
+        field battery_percent: u8;
+        field timestamp_ns: u64;
+    }
+    invariant BatteryRange on Telemetry { battery_percent <= 100 }
+    entity OperationalConstraint {
+        field sensor: Ref<Sensor>;
+        field max_age_ms: u32;
+    }
+    invariant BoundedAge on OperationalConstraint { max_age_ms > 0 }
+}
