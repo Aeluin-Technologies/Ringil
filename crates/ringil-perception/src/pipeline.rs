@@ -23,6 +23,7 @@ pub struct InstinctPipeline {
     buffalo_tx: Option<flume::Sender<BuffaloJob>>,
     buffalo_rx: Option<flume::Receiver<InstinctEvent>>,
     tracking_cache: Vec<([f32; 4], f32, i64)>,
+    evicted: opentelemetry::metrics::Counter<u64>,
 }
 
 impl InstinctPipeline {
@@ -37,7 +38,10 @@ impl InstinctPipeline {
             tracker,
             buffalo_tx: None,
             buffalo_rx: None,
-            tracking_cache: Vec::with_capacity(32),
+            tracking_cache: Vec::with_capacity(crate::MAX_DETECTIONS),
+            evicted: opentelemetry::global::meter("ringil.perception")
+                .u64_counter("ringil.perception.tracks.evicted")
+                .build(),
         })
     }
 
@@ -76,7 +80,7 @@ impl InstinctPipeline {
                 .push((obb.to_tlwh(), *score, *cls as i64));
         }
 
-        let active_tracks = self.tracker.update(&self.tracking_cache);
+        let active_tracks = self.tracker.update(&self.tracking_cache)?;
         let shared_image = self.buffalo_tx.as_ref().map(|_| Arc::new(image));
 
         for track in active_tracks {
@@ -125,7 +129,15 @@ impl InstinctPipeline {
             }
         }
 
-        for &lost_id in &self.tracker.lost_ids {
+        if self.tracker.evicted() != 0 {
+            self.evicted
+                .add(u64::try_from(self.tracker.evicted())?, &[]);
+            tracing::warn!(
+                evicted = self.tracker.evicted(),
+                "lost track history saturated"
+            );
+        }
+        for &lost_id in self.tracker.lost_ids() {
             events.push(InstinctEvent::TrackLost(lost_id));
         }
 
