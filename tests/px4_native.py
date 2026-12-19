@@ -1,0 +1,183 @@
+"""Reproduce the upstream SIH Zenoh trial in a disposable network namespace."""
+
+import argparse
+import hashlib
+import json
+import logging
+import os
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
+import urllib.request
+import zipfile
+
+from lyrical import IMAGE, SETUP, packages
+
+REV = "48837227a15fb0e115cdaf6c1315f61d68d02f34"
+MSG_REV = "e0aa3ab6a4415c6208d700256f9dd839982bd7a7"
+ARTIFACT = "repos/PX4/PX4-Autopilot/actions/artifacts/17250908168/zip"
+ZIP_SHA = "0284fb6d58703f7c315891c1791582a641e752b7d927232791aa1ad03291abf7"
+DEB_SHA = "0478dc8e8c99b382273e87ccfeca6e822451d581dd100264656e1f21315cbaa6"
+IMU_HASH = "RIHS01_e8bb561edb3106315085519255a844e4420677c58bb5dece8f7e3005f9e91d4c"
+MESSAGES = {
+    "CMakeLists.txt": "1d7b75b671f9649f100f3ee8535842503d8e194a5e345cba21a8f192986ac7d6",
+    "package.xml": "f7d9aff7185b4892e6f758129062d2477f1e6566e8ae8ad573fd00fee1a120e3",
+    "msg/SensorCombined.msg": "ccac9a26fcf460228fe55459fe6710eb2e608665ff13141676805e98cbd5e462",
+}
+DOWNLOAD = """
+apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update >&2
+apt-get --download-only --no-install-recommends -y install libgeotiff5 libproj25 libtiff6 bc g++ make python3-dev >&2
+cd /var/cache/apt/archives
+tar cf - *.deb
+"""
+RUN = r"""
+router=$!
+trap 'grep -Ei "zenoh|error|warn|disarmed" /tmp/px.log | tail -12 >&2' ERR
+export CC=gcc CXX=g++
+cmake -S px4_msgs -B build -DCMAKE_INSTALL_PREFIX=/tmp/ros >/tmp/config.log
+cmake --build build --parallel 2 --target install >/tmp/build.log
+source /tmp/ros/share/px4_msgs/local_setup.bash
+grep RIHS /tmp/ros/share/px4_msgs/msg/SensorCombined.json
+export PX4_SIM_MODEL=sihsim_quadx PX4_ROS2_MIDDLEWARE=zenoh
+export PX4_ZENOH_LOCATOR=tcp/127.0.0.1:7447
+(sleep 4; printf 'ver all\nzenoh status\ncommander status\n'; sleep 23; printf 'commander status\nshutdown\n') |
+  timeout 36 /opt/px4/bin/px4 >/tmp/px.log 2>&1 &
+fw=$!
+sleep 5
+echo "Reading before interruption" >&2
+python3 -u px4_observer.py
+if [[ "$RESTART" == 1 ]]; then
+kill -TERM "$router"
+wait "$router" || test "$?" -eq 143
+sleep 1
+/opt/ros/lyrical/lib/rmw_zenoh_cpp/rmw_zenohd >/tmp/restart.log 2>&1 &
+sleep 2
+echo "Reading after router restart" >&2
+python3 -u px4_observer.py
+fi
+wait "$fw"
+grep -E 'PX4 git-hash|\[zenoh\] Connected|uORB sensor_combined|\[commander\] Disarmed|Exiting NOW' /tmp/px.log
+"""
+
+
+def check(path, digest):
+    if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+        raise ValueError(f"Digest mismatch for {path.name}")
+
+
+def firmware(cache):
+    package = cache / "px4.deb"
+    if not package.exists():
+        archive = cache / "px4.zip"
+        if not archive.exists():
+            with archive.open("wb") as stream:
+                subprocess.run(["gh", "api", ARTIFACT], stdout=stream, check=True, timeout=90)
+        check(archive, ZIP_SHA)
+        with zipfile.ZipFile(archive) as source:
+            package.write_bytes(source.read("px4_1.18.0~beta1-noble_arm64.deb"))
+    check(package, DEB_SHA)
+    return package
+
+
+def libraries(cache):
+    pinned = Path(__file__).with_name("ubuntu-arm64.sha256").read_text().splitlines()
+    archive = cache / "ubuntu.tar"
+    if not archive.exists():
+        with archive.open("wb") as stream:
+            subprocess.run(["docker", "run", "--rm", "--platform", "linux/arm64",
+                            "--security-opt", "no-new-privileges", "--entrypoint",
+                            "bash", IMAGE, "-ec", DOWNLOAD], check=True, stdout=stream, timeout=240)
+    with tarfile.open(archive) as source:
+        for record in pinned:
+            digest, name = record.split()
+            dest = cache / name
+            with source.extractfile(name) as stream:
+                dest.write_bytes(stream.read())
+            check(dest, digest)
+            yield dest
+
+
+def bundle(cache):
+    archive = packages(cache)
+    with tarfile.open(archive, "a") as tar:
+        tar.add(firmware(cache), arcname="px4.deb")
+        for library in libraries(cache):
+            tar.add(library, arcname=library.name)
+        for name, digest in MESSAGES.items():
+            dest = cache / "px4_msgs" / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if not dest.exists():
+                url = f"https://raw.githubusercontent.com/PX4/px4_msgs/{MSG_REV}/{name}"
+                with urllib.request.urlopen(url, timeout=30) as data:
+                    dest.write_bytes(data.read())
+            check(dest, digest)
+            tar.add(dest, arcname=f"px4_msgs/{name}")
+        tar.add(Path(__file__).with_name("px4_observer.py"), arcname="px4_observer.py")
+    return archive
+
+
+def capture(archive, restart):
+    with archive.open("rb") as stream:
+        log = subprocess.check_output([
+            "docker", "run", "--rm", "-i", "--network", "none", "--cap-drop",
+            "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "128",
+            "--memory", "1100m", "-e", f"RESTART={int(restart)}", "--platform", "linux/arm64", IMAGE,
+            "bash", "-ec", SETUP + RUN,
+        ], stdin=stream, timeout=160, text=True)
+    for expected in [f"PX4 git-hash: {REV}", "[zenoh] Connected", "[commander] Disarmed",
+                     "Exiting NOW", f'"hash_string": "{IMU_HASH}"',
+                     f"42/fmu/out/sensor_combined/px4_msgs::msg::dds_::SensorCombined_/{IMU_HASH}"]:
+        if expected not in log:
+            raise ValueError(f"Missing evidence {expected}")
+    stamps = []
+    for line in log.splitlines():
+        if line.startswith('{"boot_us"'):
+            stamps.append(json.loads(line)["boot_us"])
+        else:
+            logging.info("%s", line)
+    if len(stamps) != (256 if restart else 128) or log.count("[commander] Disarmed") != 2:
+        raise ValueError("Incomplete SIH measurement")
+    return stamps
+
+
+def dora_input(stamps):
+    if not stamps or stamps[0] <= 0 or any(b <= a for a, b in zip(stamps, stamps[1:])):
+        raise ValueError("Invalid source clock")
+    events = [dict(type="Input", id="imu_time_us", data_type="UInt64",
+                   time_offset_secs=i / 1000, data=[stamp]) for i, stamp in enumerate(stamps)]
+    events.append(dict(type="Stop", time_offset_secs=len(events) / 1000))
+    return dict(id="imu", outputs=["continuity"], events=events)
+
+
+def replay(stamps, work):
+    ticks = work / "imu.json"
+    output = work / "result.jsonl"
+    ticks.write_text(json.dumps(dora_input(stamps)))
+    subprocess.run([os.environ.get("RINGIL_BRIDGE", "target/debug/ringil-bridge"), "--imu"],
+                   env=dict(DORA_TEST_WITH_INPUTS=str(ticks), DORA_TEST_WRITE_OUTPUTS_TO=str(output)),
+                   check=True, timeout=30)
+    rows = [json.loads(line) for line in output.read_text().splitlines()]
+    if len(rows) != len(stamps) or any(row["id"] != "continuity" for row in rows):
+        raise ValueError("Missing or unexpected output")
+    verify([row["data"] for row in rows])
+
+
+def verify(states):
+    if len(states) not in (128, 256) or states[0] != ["First"]:
+        raise ValueError("Missing IMU window")
+    for start in range(64, len(states), 64):
+        if states[start] != ["Gap"] or states[start + 1] != ["Continuous"]:
+            raise ValueError(f"No recovery at sample {start}")
+    logging.info("GOL detected %d gaps across %d samples", states.count(["Gap"]), len(states))
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser()
+    cli.add_argument("--router-restart", action="store_true")
+    args = cli.parse_args()
+    logging.basicConfig(level=logging.INFO)
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        cache = Path(os.environ.get("RINGIL_ROS_CACHE", directory))
+        replay(capture(bundle(cache), args.router_restart), root)
