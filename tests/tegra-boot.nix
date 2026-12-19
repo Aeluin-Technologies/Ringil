@@ -36,6 +36,7 @@ let
   signedJetson = jetsonFor "prod" true;
   developmentJetson = jetsonFor "dev" false;
 in
+  assert !(productionJetson ? users.users.ringil);
   assert developmentJetson.hardware.nvidia-jetpack.majorVersion == "7";
   assert productionJetson.hardware.nvidia-jetpack.majorVersion == "7";
   assert productionBoot.boot.loader.systemd-boot.enable;
