@@ -20,10 +20,9 @@ struct BuffaloJob {
 pub struct InstinctPipeline {
     yolo: YoloDetector,
     tracker: ByteTrack,
-    buffalo_tx: flume::Sender<BuffaloJob>,
-    pub buffalo_rx: flume::Receiver<InstinctEvent>,
+    buffalo_tx: Option<flume::Sender<BuffaloJob>>,
+    buffalo_rx: Option<flume::Receiver<InstinctEvent>>,
     tracking_cache: Vec<([f32; 4], f32, i64)>,
-    buffalo_enabled: bool,
 }
 
 impl InstinctPipeline {
@@ -33,24 +32,34 @@ impl InstinctPipeline {
             .context("Failed to load YOLO model")?;
         let tracker = ByteTrack::new(0.5, 180, 0.8, 0.1);
 
-        let (buffalo_tx, rx) = flume::bounded(16);
-        let (tx, buffalo_rx) = flume::bounded(16);
-
-        Self::spawn_buffalo_worker(rx, tx);
-
         Ok(Self {
             yolo,
             tracker,
-            buffalo_tx,
-            buffalo_rx,
+            buffalo_tx: None,
+            buffalo_rx: None,
             tracking_cache: Vec::with_capacity(32),
-            buffalo_enabled: false,
         })
     }
 
-    /// Dynamically enable or disable Buffalo extractions at runtime.
-    pub fn extract_embeddings(&mut self, enabled: bool) {
-        self.buffalo_enabled = enabled;
+    /// Initialize optional inference outside the frame loop and retain at most
+    /// one queued image. Dropping the receiver fences results from a prior run.
+    pub fn extract_embeddings(&mut self, enabled: bool) -> Result<()> {
+        if !enabled {
+            self.buffalo_tx = None;
+            self.buffalo_rx = None;
+        } else if self.buffalo_tx.is_none() {
+            let model = BuffaloExtractor::new(get_model_path("buffalo_s"))?;
+            let (tx, rx) = flume::bounded(1);
+            let (results, events) = flume::bounded(16);
+            Self::spawn_buffalo_worker(model, rx, results)?;
+            self.buffalo_tx = Some(tx);
+            self.buffalo_rx = Some(events);
+        }
+        Ok(())
+    }
+
+    pub fn embeddings(&self) -> Option<&flume::Receiver<InstinctEvent>> {
+        self.buffalo_rx.as_ref()
     }
 
     /// Processes a single frame and returns a batch of immediate events.
@@ -59,7 +68,7 @@ impl InstinctPipeline {
         image: DynamicImage,
     ) -> Result<Vec<InstinctEvent>> {
         let detections = self.yolo.detect(&image)?;
-        let mut events = Vec::with_capacity(detections.len() * 2); // Pre-allocate estimation
+        let mut events = Vec::with_capacity(detections.len() * 2);
 
         self.tracking_cache.clear();
         for (obb, score, cls) in &detections {
@@ -68,16 +77,17 @@ impl InstinctPipeline {
         }
 
         let active_tracks = self.tracker.update(&self.tracking_cache);
-        let shared_image = Arc::new(image);
+        let shared_image = self.buffalo_tx.as_ref().map(|_| Arc::new(image));
 
         for track in active_tracks {
             let class = ObjectClass::from(track.class_id);
 
+            let [left, top, width, height] = track.tlwh;
             let obb = OrientedBoundingBox {
-                cx: track.tlwh[0] + track.tlwh[2] / 2.0,
-                cy: track.tlwh[1] + track.tlwh[3] / 2.0,
-                width: track.tlwh[2],
-                height: track.tlwh[3],
+                cx: left + width / 2.0,
+                cy: top + height / 2.0,
+                width,
+                height,
                 angle: 0.0,
             };
 
@@ -94,12 +104,13 @@ impl InstinctPipeline {
                     obb,
                 });
 
-                if self.buffalo_enabled
+                if let (Some(tx), Some(shared)) =
+                    (&self.buffalo_tx, &shared_image)
                     && track.tracklet_len == 0
                     && track.is_activated
-                    && let Err(err) = self.buffalo_tx.try_send(BuffaloJob {
+                    && let Err(err) = tx.try_send(BuffaloJob {
                         track_id: track.track_id,
-                        full_image: Arc::clone(&shared_image),
+                        full_image: Arc::clone(shared),
                         bbox: track.tlwh,
                     })
                 {
@@ -121,72 +132,69 @@ impl InstinctPipeline {
         Ok(events)
     }
 
-    /// Dedicated OS thread worker for heavy Re-ID inference (Buffalo).
-    /// Removes reliance on Tokio runtime states.
     fn spawn_buffalo_worker(
+        mut buffalo: BuffaloExtractor,
         rx: flume::Receiver<BuffaloJob>,
         event_tx: flume::Sender<InstinctEvent>,
-    ) {
-        thread::spawn(move || {
-            let mut buffalo = match BuffaloExtractor::new(get_model_path(
-                "buffalo_s",
-            )) {
-                Ok(b) => b,
-                Err(err) => {
-                    tracing::error!(
-                        ?err,
-                        "failed to initialize buffalo extractor background worker"
-                    );
-                    return;
-                },
-            };
+    ) -> Result<()> {
+        thread::Builder::new()
+            .name("ringil-embedding".into())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    if event_tx.is_disconnected() {
+                        break;
+                    }
+                    let [left, top, width, height] = job.bbox;
+                    let x = left.max(0.0) as u32;
+                    let y = top.max(0.0) as u32;
+                    let w = width
+                        .min(job.full_image.width().saturating_sub(x) as f32)
+                        as u32;
+                    let h = height
+                        .min(job.full_image.height().saturating_sub(y) as f32)
+                        as u32;
 
-            while let Ok(job) = rx.recv() {
-                let x = job.bbox[0].max(0.0) as u32;
-                let y = job.bbox[1].max(0.0) as u32;
-                let w = job.bbox[2].min(job.full_image.width() as f32) as u32;
-                let h = job.bbox[3].min(job.full_image.height() as f32) as u32;
+                    if w > 0 && h > 0 {
+                        let cropped = job.full_image.crop_imm(x, y, w, h);
 
-                if w > 0 && h > 0 {
-                    let cropped = job.full_image.crop_imm(x, y, w, h);
+                        let local_box = [
+                            0.0,
+                            0.0,
+                            cropped.width() as f32,
+                            cropped.height() as f32,
+                        ];
 
-                    // The background worker receives a tight, lightweight crop
-                    // wrapper containing only the localized person dimensions.
-                    let bbox_placeholder = [
-                        0.0,
-                        0.0,
-                        cropped.width() as f32,
-                        cropped.height() as f32,
-                    ];
-
-                    match buffalo.extract(&cropped, bbox_placeholder) {
-                        Ok(embedding) => {
-                            if let Err(err) = event_tx.try_send(
-                                InstinctEvent::PersonIdentityExtracted {
-                                    track_id: job.track_id,
-                                    embedding,
-                                },
-                            ) {
-                                if matches!(
-                                    err,
-                                    flume::TrySendError::Disconnected(_)
+                        match buffalo.extract(&cropped, local_box) {
+                            Ok(embedding) => {
+                                if let Err(err) = event_tx.try_send(
+                                    InstinctEvent::PersonIdentityExtracted {
+                                        track_id: job.track_id,
+                                        embedding,
+                                    },
                                 ) {
-                                    break;
+                                    if matches!(
+                                        err,
+                                        flume::TrySendError::Disconnected(_)
+                                    ) {
+                                        break;
+                                    }
+                                    tracing::warn!(
+                                        "embedding queue saturated"
+                                    );
                                 }
-                                tracing::warn!("embedding queue saturated");
-                            }
-                        },
-                        Err(err) => {
-                            tracing::debug!(
-                                track_id = ?job.track_id,
-                                ?err,
-                                "failed to extract person re-id embedding"
-                            );
-                        },
+                            },
+                            Err(err) => {
+                                tracing::debug!(
+                                    track_id = ?job.track_id,
+                                    ?err,
+                                    "failed to extract person re-id embedding"
+                                );
+                            },
+                        }
                     }
                 }
-            }
-        });
+            })?;
+        Ok(())
     }
 }
 
@@ -208,4 +216,46 @@ fn get_model_path(model_name: &str) -> PathBuf {
     }
 
     Path::new("models").join(model_name)
+}
+
+#[cfg(all(test, feature = "onnx-tests"))]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn disabled_worker_owns_no_frames_and_opt_in_preserves_track_identity()
+    -> Result<()> {
+        let mut pipeline = InstinctPipeline::new()?;
+        assert!(pipeline.buffalo_tx.is_none());
+        pipeline.extract_embeddings(true)?;
+        let frame = DynamicImage::new_rgb8(64, 64);
+        let events = pipeline.process_frame(frame)?;
+        let id = events
+            .iter()
+            .find_map(|event| match event {
+                InstinctEvent::PersonTracked { track_id, .. } => {
+                    Some(*track_id)
+                },
+                _ => None,
+            })
+            .ok_or_else(|| eyre::eyre!("missing track"))?;
+        let event = pipeline
+            .embeddings()
+            .ok_or_else(|| eyre::eyre!("missing worker"))?
+            .recv_timeout(Duration::from_secs(8))?;
+        let InstinctEvent::PersonIdentityExtracted {
+            track_id,
+            embedding,
+        } = event
+        else {
+            eyre::bail!("unexpected worker response");
+        };
+        assert_eq!(track_id, id);
+        assert_eq!(embedding.len(), 512);
+        assert!(embedding.iter().all(|value| *value == 0.125));
+        pipeline.extract_embeddings(false)?;
+        assert!(pipeline.buffalo_tx.is_none());
+        Ok(())
+    }
 }

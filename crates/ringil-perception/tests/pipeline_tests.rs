@@ -25,7 +25,8 @@ use ringil_perception::{
 fn test_render_annotated_video() -> Result<()> {
     ffmpeg::init()?;
     let mut pipeline = InstinctPipeline::new()?;
-    pipeline.extract_embeddings(false); // disable bufflo.
+    pipeline.extract_embeddings(false)?;
+    assert!(pipeline.embeddings().is_none());
 
     let manifest_dir = option_env!("CARGO_MANIFEST_DIR")
         .ok_or_else(|| eyre::eyre!("CARGO_MANIFEST_DIR missing"))?;
@@ -165,7 +166,6 @@ fn test_render_annotated_video() -> Result<()> {
                     _ => {},
                 }
             }
-            while pipeline.buffalo_rx.try_recv().is_ok() {}
 
             let frame_buffer =
                 dynamic_frame.as_mut_rgb8().context("expected RGB")?;

@@ -57,16 +57,6 @@ fn main() -> eyre::Result<()> {
             },
             _ => {},
         }
-
-        while let Ok(buffalo_event) = pipeline.buffalo_rx.try_recv() {
-            if let InstinctEvent::PersonIdentityExtracted {
-                track_id,
-                embedding: _,
-            } = buffalo_event
-            {
-                tracing::debug!(?track_id, "extracted buffalo reid for track");
-            }
-        }
     }
 
     Ok(())
@@ -248,4 +238,62 @@ mod tests {
         assert!(decode_ros2_image(&frame.slice(0, 0)).is_err());
         Ok(())
     }
+}
+
+#[cfg(all(test, feature = "onnx-tests"))]
+#[test]
+fn dora_keeps_the_track_across_two_images() -> eyre::Result<()> {
+    use dora_node_api::integration_testing::{
+        IntegrationTestInput, TestingInput, TestingOptions, TestingOutput,
+        drain_outputs,
+        integration_testing_format::{
+            IncomingEvent, InputData, TimedIncomingEvent,
+        },
+        output_channel, setup_integration_testing,
+    };
+    use dora_node_api::serde_json::json;
+    let field = |name: &str, ty| {
+        json!({"name":name, "data_type":ty,
+        "nullable":false,"metadata":{},"dict_id":0,"dict_is_ordered":false})
+    };
+    let schema = json!({"Struct":[
+        field("width",json!("UInt32")), field("height",json!("UInt32")),
+        field("step",json!("UInt32")),field("encoding",json!("Utf8")),
+        field("data",json!({"List":field("item",json!("UInt8"))})),
+    ]});
+    let frame = |time| TimedIncomingEvent {
+        time_offset_secs: time,
+        event: IncomingEvent::Input {
+            id: "image".into(),
+            metadata: None,
+            data: Some(Box::new(InputData::JsonObject {
+                data: json!([{"width":64,"height":64,"step":192,"encoding":"rgb8","data":vec![0u8;64*64*3]}]),
+                data_type: Some(schema.clone()),
+            })),
+        },
+    };
+    let mut input = IntegrationTestInput::new(
+        "perception".parse()?,
+        vec![frame(0.01), frame(0.15)],
+    );
+    input.outputs.insert("obstacles".into());
+    let (tx, mut rx) = output_channel();
+    setup_integration_testing(
+        TestingInput::Input(input),
+        TestingOutput::ToChannel(tx),
+        TestingOptions::default(),
+    );
+    main()?;
+    let outputs = drain_outputs(&mut rx);
+    assert_eq!(outputs.len(), 2);
+    for row in &outputs {
+        let obstacle = row
+            .get("data")
+            .and_then(|v| v.get(0))
+            .ok_or_else(|| eyre::eyre!("no obstacle"))?;
+        assert_eq!(obstacle.get("class"), Some(&json!(0)));
+        assert_eq!(obstacle.get("width"), Some(&json!(48.0)));
+        assert_eq!(obstacle.get("id"), Some(&json!(1)));
+    }
+    Ok(())
 }

@@ -8,11 +8,11 @@ mod warp;
 use std::path::Path;
 
 use detection::{decode, nms};
-use eyre::{Context, ContextCompat, Result};
+use eyre::{ContextCompat, Result};
 use image::{DynamicImage, Rgba32FImage};
 use ort::inputs;
 use ort::session::Session;
-use ort::session::builder::GraphOptimizationLevel;
+
 use ort::value::Value;
 use types::{ARCFACE_DST, Face};
 use utils::{fast_resize, image_to_tensor_rgb, image_to_tensor_rgba32f};
@@ -24,28 +24,16 @@ pub struct BuffaloExtractor {
 }
 
 impl BuffaloExtractor {
-    // Initializes the ONNX sessions.
     pub fn new(models_dir: impl AsRef<Path>) -> Result<Self> {
         let path = models_dir.as_ref();
-        let environment = ort::init().build()?;
-        let build = |file: &str| -> Result<Session> {
-            Session::builder(&environment)?
-                .with_optimization_level(GraphOptimizationLevel::Level3)
-                .map_err(|error| eyre::eyre!("{error}"))?
-                .with_intra_threads(4)
-                .map_err(|error| eyre::eyre!("{error}"))?
-                .commit_from_file(path.join(file))
-                .with_context(|| format!("Failed to load model: {file}"))
-        };
-
         Ok(Self {
-            det_10g: build("det_10g.onnx")?,
-            w600k_r50: build("w600k_r50.onnx")?,
+            det_10g: super::session(&path.join("det_10g.onnx"))?,
+            w600k_r50: super::session(&path.join("w600k_r50.onnx"))?,
         })
     }
 
-    // Extracts the 512D facial embedding from an image, matching the provided
-    // tracking bbox.
+    /// Extracts the 512D facial embedding from an image, matching the provided
+    /// tracking bbox.
     pub fn extract(
         &mut self,
         image: &DynamicImage,
@@ -57,7 +45,6 @@ impl BuffaloExtractor {
         let img_640 = fast_resize(image, 640, 640)?;
         let det_tensor = image_to_tensor_rgb(&img_640);
 
-        // Run detection and NMS filtering.
         let mut faces = self.run_detection(det_tensor, 0.5)?;
         faces = nms(faces, 0.4);
 
@@ -65,12 +52,11 @@ impl BuffaloExtractor {
             return Err(eyre::eyre!("No faces detected"));
         }
 
-        // Match detected faces with the tracker's bounding box using Euclidean
-        // distance.
         let scale_x = orig_w / 640.0;
         let scale_y = orig_h / 640.0;
-        let track_cx = bbox_tracked[0] + bbox_tracked[2] / 2.0;
-        let track_cy = bbox_tracked[1] + bbox_tracked[3] / 2.0;
+        let [x, y, w, h] = bbox_tracked;
+        let track_cx = x + w / 2.0;
+        let track_cy = y + h / 2.0;
 
         let best_face = faces
             .into_iter()
@@ -89,11 +75,9 @@ impl BuffaloExtractor {
             })
             .context("missing face")?;
 
-        // Map keypoints back to the original image dimensions.
         let scaled_kps =
             best_face.keypoints.map(|(x, y)| (x * scale_x, y * scale_y));
 
-        // Align and crop the 112x112 facial region.
         let original_rgba = image.to_rgba32f();
         let face_crop =
             Self::crop_and_align(&original_rgba, &scaled_kps, 112)?;
@@ -102,7 +86,7 @@ impl BuffaloExtractor {
         self.run_embedding(emb_tensor)
     }
 
-    // Runs the det_10g ONNX model to find facial candidates.
+    /// Runs the det_10g ONNX model to find facial candidates.
     fn run_detection(
         &mut self,
         tensor: ndarray::Array4<f32>,
@@ -143,7 +127,7 @@ impl BuffaloExtractor {
         Ok(result)
     }
 
-    // Runs the w600k_r50 model to calculate facial embeddings.
+    /// Runs the w600k_r50 model to calculate facial embeddings.
     fn run_embedding(
         &mut self,
         tensor: ndarray::Array4<f32>,
@@ -161,8 +145,8 @@ impl BuffaloExtractor {
         Ok(data.to_vec())
     }
 
-    // Calculates the Kabsch-Umeyama affine matrix and warps the target face
-    // image.
+    /// Calculates the Kabsch-Umeyama affine matrix and warps the target face
+    /// image.
     fn crop_and_align(
         image: &Rgba32FImage,
         keypoints: &[(f32, f32); 5],
@@ -173,4 +157,21 @@ impl BuffaloExtractor {
         warp_into(image, matrix, &mut output)?;
         Ok(output)
     }
+}
+
+#[cfg(all(test, feature = "onnx-tests"))]
+#[test]
+fn malformed_detector_is_rejected_before_association() -> Result<()> {
+    let dir = std::path::PathBuf::from(std::env::var("MODEL_DIR")?);
+    let mut extractor = BuffaloExtractor::new(dir.join("malformed"))?;
+    let image = DynamicImage::new_rgb8(64, 64);
+    let result = extractor.extract(&image, [0.0, 0.0, 64.0, 64.0]);
+    assert_eq!(
+        result
+            .err()
+            .context("accepted malformed shape")?
+            .to_string(),
+        "invalid detector shape"
+    );
+    Ok(())
 }
