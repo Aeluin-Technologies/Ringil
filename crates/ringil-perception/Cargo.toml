@@ -10,7 +10,11 @@ repository.workspace = true
 eyre = "0.6"
 flume = { workspace = true }
 serde = { version = "1", features = ["derive"] }
-tracing = "0.1"
+tracing.workspace = true
+anyhow = "1"
+ringil-core.workspace = true
+ringil-dora.workspace = true
+galadril-telemetry.workspace = true
 
 dora-node-api.workspace = true
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic", "api-27"] }

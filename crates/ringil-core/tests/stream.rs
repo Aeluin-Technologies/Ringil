@@ -1,4 +1,4 @@
-use ringil_bridge::{Pipeline, Reading, State};
+use ringil_core::{Pipeline, Reading, State};
 use vision_orchestration::model::ResourceVector;
 
 #[test]
@@ -35,10 +35,10 @@ fn invalid_measurements_cannot_enter_the_pipeline() {
 
 #[test]
 fn saturation_workload_is_reproducible() -> anyhow::Result<()> {
-    let report = ringil_bridge::simulation::measure(90)?;
+    let report = ringil_core::simulation::measure(90)?;
     assert_eq!(report.counts, [30, 30, 30]);
     assert!(report.p50 <= report.p95 && report.p95 <= report.p99);
-    assert!(ringil_bridge::simulation::measure(0).is_err());
+    assert!(ringil_core::simulation::measure(0).is_err());
     Ok(())
 }
 
@@ -65,7 +65,7 @@ fn classification_is_monotone_across_the_sensor_domain() -> anyhow::Result<()>
 
 #[test]
 fn imu_clock_is_monotone_and_separate_from_wall_time() -> anyhow::Result<()> {
-    use ringil_bridge::{Continuity, ImuStamp};
+    use ringil_core::{Continuity, ImuStamp};
     let mut pipeline = Pipeline::start_imu(Pipeline::BUDGET)?;
     assert!(ImuStamp::new(0).is_err());
     assert_eq!(pipeline.observe(ImuStamp::new(4_000)?)?, Continuity::First);
@@ -81,7 +81,7 @@ fn imu_clock_is_monotone_and_separate_from_wall_time() -> anyhow::Result<()> {
 
 #[test]
 fn imu_intervals_keep_the_full_boot_domain() -> anyhow::Result<()> {
-    use ringil_bridge::{Continuity, ImuStamp};
+    use ringil_core::{Continuity, ImuStamp};
     let mut pipeline = Pipeline::start_imu(Pipeline::BUDGET)?;
     assert_eq!(pipeline.observe(ImuStamp::new(1)?)?, Continuity::First);
     assert_eq!(pipeline.observe(ImuStamp::new(u64::MAX)?)?, Continuity::Gap);

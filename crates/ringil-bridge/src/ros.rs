@@ -1,6 +1,5 @@
 //! Single-sensor std_msgs/Float64 subscription over the ROS 2 Zenoh RMW.
 
-use crate::Reading;
 use anyhow::Result;
 use dora_ros2_bridge::{
     dora_message::descriptor::RmwZenohCompatibility,
@@ -16,6 +15,7 @@ use dora_ros2_bridge::{
         },
     },
 };
+use ringil_core::Reading;
 use std::sync::Arc;
 
 const TOPIC: &str = "/ringil/temperature_celsius";

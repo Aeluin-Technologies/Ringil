@@ -1,85 +1,143 @@
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+use std::time::Instant;
 
 use dora_node_api::arrow_v59::array::{
     Array, Float32Array, ListArray, StructArray, UInt8Array, UInt32Array,
     UInt64Array,
 };
-use dora_node_api::arrow_v59::datatypes::{DataType, Field};
-use dora_node_api::{self, DoraNode, Event, dora_core::config::DataId};
+use dora_node_api::arrow_v59::datatypes::{DataType, Field, Fields};
+use dora_node_api::{
+    self, DoraNode, Event, MetadataParameters, Parameter,
+    dora_core::config::DataId,
+};
+use galadril_telemetry::{ConfigureTelemetry, TelemetryConfig};
 use image::{DynamicImage, RgbImage};
+use ringil_core::{Obstacle, ObstacleContract};
+use ringil_dora::{
+    Provenance,
+    telemetry::{DoraTrace, with_telemetry},
+};
 
 use ringil_perception::events::InstinctEvent;
 use ringil_perception::pipeline::InstinctPipeline;
 
-fn main() -> eyre::Result<()> {
+fn main() -> anyhow::Result<()> {
+    with_telemetry("ringil-perception", |_| run())
+}
+
+fn run() -> anyhow::Result<()> {
+    let contract = ObstacleContract::load()?;
+    let provenance =
+        Provenance::new(contract.owner(), contract.source_hash())?;
+    let telemetry = TelemetryConfig::Library {
+        name: "ringil.perception",
+        version: env!("CARGO_PKG_VERSION"),
+    }
+    .configure()?;
+    let meter = telemetry.meter();
+    let traces = DoraTrace::new(meter);
+    let rejected = meter.u64_counter("ringil.perception.rejected").build();
+    let duration = meter
+        .f64_histogram("ringil.perception.duration")
+        .with_unit("s")
+        .build();
+    let published = meter.u64_counter("ringil.perception.obstacles").build();
+    let mut pipeline = InstinctPipeline::new().map_err(inference_error)?;
+    let output = DataId::from("obstacles");
     let (mut node, mut events) = DoraNode::init_from_env_force()?;
-    let mut pipeline = InstinctPipeline::new()?;
-
-    let output_obstacles = DataId::from("obstacles");
-
-    tracing::info!("ringil perception node started");
+    tracing::info!(source_sha256 = contract.source_hash(), "perception ready");
 
     while let Some(event) = events.recv() {
-        match event {
-            Event::Input { id, metadata, data } => {
-                if id.as_str() == "image" {
-                    let array = data.into_inner();
-
-                    let image = match decode_ros2_image(&array) {
-                        Ok(img) => img,
-                        Err(err) => {
-                            tracing::error!(
-                                ?err,
-                                "failed to decode image from ros2"
-                            );
-                            continue;
-                        },
-                    };
-
-                    let instinct_events = pipeline.process_frame(image)?;
-                    if let Some(arrow_obstacles) =
-                        encode_obstacles_to_arrow(&instinct_events)
-                    {
-                        node.send_output(
-                            output_obstacles.clone(),
-                            metadata.parameters,
-                            arrow_obstacles,
-                        )?;
-                    }
-                }
+        let (input, array) = match event {
+            Event::Input { id, metadata, data } if id.as_str() == "image" => {
+                (metadata, data.into_inner())
             },
-            Event::Stop(_) => {
-                tracing::info!("received stop signal, shutting down");
-                break;
-            },
+            Event::Stop(_) => break,
             Event::Error(_) | Event::NodeFailed { .. } => {
-                eyre::bail!("Dora input failed")
+                anyhow::bail!("Dora input failed")
             },
-            _ => {},
+            _ => continue,
+        };
+        let span = traces.enter(
+            &input.parameters,
+            || tracing::info_span!(parent: None, "ringil.perception.frame"),
+        );
+        let start = Instant::now();
+        let frame = camera_time(&input.parameters)
+            .and_then(|time| Ok((time, decode_ros2_image(&array)?)));
+        let (time, image) = match frame {
+            Ok(frame) => frame,
+            Err(error) => {
+                rejected.add(1, &[]);
+                tracing::warn!(%error, "camera frame rejected");
+                continue;
+            },
+        };
+        let events = pipeline.process_frame(image).map_err(inference_error)?;
+        let result = encode_obstacles_to_arrow(&contract, &events);
+        duration.record(start.elapsed().as_secs_f64(), &[]);
+        match result {
+            Ok(Some(batch)) => {
+                let count = u64::try_from(batch.len())?;
+                node.send_output(
+                    output.clone(),
+                    obstacle_metadata(&provenance, &span, time),
+                    batch,
+                )?;
+                published.add(count, &[]);
+            },
+            Ok(None) => {},
+            Err(error) => {
+                rejected.add(1, &[]);
+                tracing::warn!(%error, "obstacle batch rejected");
+            },
         }
     }
-
     Ok(())
+}
+
+fn inference_error(error: eyre::Report) -> anyhow::Error {
+    anyhow::Error::from_boxed(error.into())
+}
+
+fn camera_time(input: &MetadataParameters) -> anyhow::Result<Option<i64>> {
+    match input.get("timestamp_ns") {
+        None => Ok(None),
+        Some(Parameter::Integer(value)) if *value > 0 => Ok(Some(*value)),
+        Some(_) => anyhow::bail!("invalid camera timestamp"),
+    }
+}
+
+fn obstacle_metadata(
+    provenance: &Provenance,
+    span: &tracing::Span,
+    time: Option<i64>,
+) -> MetadataParameters {
+    let mut metadata = provenance.metadata(span);
+    if let Some(stamp) = time {
+        metadata.insert("timestamp_ns".into(), Parameter::Integer(stamp));
+    }
+    metadata
 }
 
 fn column<'a, T: Array + 'static>(
     row: &'a StructArray,
     name: &str,
-) -> eyre::Result<&'a T> {
+) -> anyhow::Result<&'a T> {
     row.column_by_name(name)
         .and_then(|array| array.as_any().downcast_ref::<T>())
         .filter(|array| array.len() == 1 && array.is_valid(0))
-        .ok_or_else(|| eyre::eyre!("invalid Image.{name}"))
+        .ok_or_else(|| anyhow::anyhow!("invalid Image.{name}"))
 }
 
 /// One owned RGB buffer is required by the inference API. Validate the entire
 /// layout first so padding or a malformed list cannot shift pixel boundaries.
-fn decode_ros2_image(data: &Arc<dyn Array>) -> eyre::Result<DynamicImage> {
+fn decode_ros2_image(data: &Arc<dyn Array>) -> anyhow::Result<DynamicImage> {
     let row = data
         .as_any()
         .downcast_ref::<StructArray>()
         .filter(|array| array.len() == 1 && array.is_valid(0))
-        .ok_or_else(|| eyre::eyre!("expected one Image"))?;
+        .ok_or_else(|| anyhow::anyhow!("expected one Image"))?;
     let width = column::<UInt32Array>(row, "width")?.value(0);
     let height = column::<UInt32Array>(row, "height")?.value(0);
     let step = column::<UInt32Array>(row, "step")?.value(0);
@@ -87,11 +145,11 @@ fn decode_ros2_image(data: &Arc<dyn Array>) -> eyre::Result<DynamicImage> {
         row, "encoding",
     )?
     .value(0);
-    eyre::ensure!(
+    anyhow::ensure!(
         matches!(encoding, "rgb8" | "bgr8"),
         "unsupported Image encoding"
     );
-    eyre::ensure!(
+    anyhow::ensure!(
         (1..=8192).contains(&width)
             && (1..=8192).contains(&height)
             && step >= width * 3,
@@ -101,9 +159,9 @@ fn decode_ros2_image(data: &Arc<dyn Array>) -> eyre::Result<DynamicImage> {
     let raw = list
         .as_any()
         .downcast_ref::<UInt8Array>()
-        .ok_or_else(|| eyre::eyre!("expected bytes"))?;
+        .ok_or_else(|| anyhow::anyhow!("expected bytes"))?;
     let size = u64::from(step) * u64::from(height);
-    eyre::ensure!(
+    anyhow::ensure!(
         size <= 32 * 1024 * 1024
             && raw.len() == usize::try_from(size)?
             && raw.null_count() == 0,
@@ -114,7 +172,7 @@ fn decode_ros2_image(data: &Arc<dyn Array>) -> eyre::Result<DynamicImage> {
     for line in raw.values().chunks_exact(usize::try_from(step)?) {
         pixels.extend_from_slice(
             line.get(..row_bytes)
-                .ok_or_else(|| eyre::eyre!("short scanline"))?,
+                .ok_or_else(|| anyhow::anyhow!("short scanline"))?,
         );
     }
     if encoding == "bgr8" {
@@ -124,18 +182,28 @@ fn decode_ros2_image(data: &Arc<dyn Array>) -> eyre::Result<DynamicImage> {
     }
     RgbImage::from_raw(width, height, pixels)
         .map(DynamicImage::ImageRgb8)
-        .ok_or_else(|| eyre::eyre!("invalid RGB dimensions"))
+        .ok_or_else(|| anyhow::anyhow!("invalid RGB dimensions"))
 }
 
-/// Encodes a list of `ObstacleDetected` events into an Apache Arrow `StructArray`
-fn encode_obstacles_to_arrow(events: &[InstinctEvent]) -> Option<StructArray> {
-    let mut ids = Vec::new();
-    let mut classes = Vec::new();
-    let mut cxs = Vec::new();
-    let mut cys = Vec::new();
-    let mut widths = Vec::new();
-    let mut heights = Vec::new();
-    let mut confs = Vec::new();
+/// Only a complete, validated observation batch can leave the tracker.
+fn encode_obstacles_to_arrow(
+    contract: &ObstacleContract,
+    events: &[InstinctEvent],
+) -> anyhow::Result<Option<StructArray>> {
+    let count = events
+        .iter()
+        .filter(|e| matches!(e, InstinctEvent::ObstacleDetected { .. }))
+        .count();
+    if count == 0 {
+        return Ok(None);
+    }
+    let mut ids = Vec::with_capacity(count);
+    let mut classes = Vec::with_capacity(count);
+    let mut cxs = Vec::with_capacity(count);
+    let mut cys = Vec::with_capacity(count);
+    let mut widths = Vec::with_capacity(count);
+    let mut heights = Vec::with_capacity(count);
+    let mut confs = Vec::with_capacity(count);
 
     for event in events {
         if let InstinctEvent::ObstacleDetected {
@@ -145,6 +213,19 @@ fn encode_obstacles_to_arrow(events: &[InstinctEvent]) -> Option<StructArray> {
             confidence,
         } = event
         {
+            anyhow::ensure!(
+                obb.angle == 0.0,
+                "oriented box cannot be published without angle"
+            );
+            contract.check(&Obstacle {
+                id: *id,
+                class: *class,
+                cx: obb.cx,
+                cy: obb.cy,
+                width: obb.width,
+                height: obb.height,
+                confidence: *confidence,
+            })?;
             ids.push(*id);
             classes.push(*class as u8);
             cxs.push(obb.cx);
@@ -155,19 +236,18 @@ fn encode_obstacles_to_arrow(events: &[InstinctEvent]) -> Option<StructArray> {
         }
     }
 
-    if ids.is_empty() {
-        return None;
-    }
-
-    let fields = vec![
-        Arc::new(Field::new("id", DataType::UInt64, false)),
-        Arc::new(Field::new("class", DataType::UInt8, false)),
-        Arc::new(Field::new("cx", DataType::Float32, false)),
-        Arc::new(Field::new("cy", DataType::Float32, false)),
-        Arc::new(Field::new("width", DataType::Float32, false)),
-        Arc::new(Field::new("height", DataType::Float32, false)),
-        Arc::new(Field::new("confidence", DataType::Float32, false)),
-    ];
+    static FIELDS: LazyLock<Fields> = LazyLock::new(|| {
+        vec![
+            Arc::new(Field::new("id", DataType::UInt64, false)),
+            Arc::new(Field::new("class", DataType::UInt8, false)),
+            Arc::new(Field::new("cx", DataType::Float32, false)),
+            Arc::new(Field::new("cy", DataType::Float32, false)),
+            Arc::new(Field::new("width", DataType::Float32, false)),
+            Arc::new(Field::new("height", DataType::Float32, false)),
+            Arc::new(Field::new("confidence", DataType::Float32, false)),
+        ]
+        .into()
+    });
 
     let arrays: Vec<Arc<dyn Array>> = vec![
         Arc::new(UInt64Array::from(ids)),
@@ -179,11 +259,7 @@ fn encode_obstacles_to_arrow(events: &[InstinctEvent]) -> Option<StructArray> {
         Arc::new(Float32Array::from(confs)),
     ];
 
-    StructArray::try_new(fields.into(), arrays, None)
-        .map_err(|err| {
-            tracing::error!(?err, "failed to construct arrow StructArray")
-        })
-        .ok()
+    Ok(Some(StructArray::try_new(FIELDS.clone(), arrays, None)?))
 }
 
 #[cfg(test)]
@@ -228,7 +304,7 @@ mod tests {
     }
 
     #[test]
-    fn checks_ros_layout_before_allocating() -> eyre::Result<()> {
+    fn checks_ros_layout_before_allocating() -> anyhow::Result<()> {
         let bytes = vec![Some(3), Some(2), Some(1)];
         assert!(decode_ros2_image(&image("mono8", 3, bytes.clone())).is_err());
         assert!(decode_ros2_image(&image("rgb8", 4, bytes.clone())).is_err());
@@ -242,7 +318,7 @@ mod tests {
 
 #[cfg(all(test, feature = "onnx-tests"))]
 #[test]
-fn dora_keeps_the_track_across_two_images() -> eyre::Result<()> {
+fn dora_keeps_the_track_across_two_images() -> anyhow::Result<()> {
     use dora_node_api::integration_testing::{
         IntegrationTestInput, TestingInput, TestingOptions, TestingOutput,
         drain_outputs,
@@ -261,11 +337,15 @@ fn dora_keeps_the_track_across_two_images() -> eyre::Result<()> {
         field("step",json!("UInt32")),field("encoding",json!("Utf8")),
         field("data",json!({"List":field("item",json!("UInt8"))})),
     ]});
-    let frame = |time| TimedIncomingEvent {
+    let frame = |time, stamp| TimedIncomingEvent {
         time_offset_secs: time,
         event: IncomingEvent::Input {
             id: "image".into(),
-            metadata: None,
+            metadata: Some(
+                [("timestamp_ns".to_owned(), Parameter::Integer(stamp))]
+                    .into_iter()
+                    .collect(),
+            ),
             data: Some(Box::new(InputData::JsonObject {
                 data: json!([{"width":64,"height":64,"step":192,"encoding":"rgb8","data":vec![0u8;64*64*3]}]),
                 data_type: Some(schema.clone()),
@@ -274,7 +354,7 @@ fn dora_keeps_the_track_across_two_images() -> eyre::Result<()> {
     };
     let mut input = IntegrationTestInput::new(
         "perception".parse()?,
-        vec![frame(0.01), frame(0.15)],
+        vec![frame(0.01, 42), frame(0.08, -1), frame(0.15, 43)],
     );
     input.outputs.insert("obstacles".into());
     let (tx, mut rx) = output_channel();
@@ -290,10 +370,98 @@ fn dora_keeps_the_track_across_two_images() -> eyre::Result<()> {
         let obstacle = row
             .get("data")
             .and_then(|v| v.get(0))
-            .ok_or_else(|| eyre::eyre!("no obstacle"))?;
+            .ok_or_else(|| anyhow::anyhow!("no obstacle"))?;
         assert_eq!(obstacle.get("class"), Some(&json!(0)));
         assert_eq!(obstacle.get("width"), Some(&json!(48.0)));
         assert_eq!(obstacle.get("id"), Some(&json!(1)));
+    }
+    Ok(())
+}
+
+#[test]
+fn obstacle_publication_is_atomic_and_excludes_identity_data()
+-> anyhow::Result<()> {
+    use ringil_perception::{ObjectClass, OrientedBoundingBox};
+    let contract = ringil_core::ObstacleContract::load()?;
+    let detection = |confidence| InstinctEvent::ObstacleDetected {
+        id: 1,
+        class: ObjectClass::Car,
+        obb: OrientedBoundingBox {
+            cx: 10.0,
+            cy: 10.0,
+            width: 5.0,
+            height: 7.0,
+            angle: 0.0,
+        },
+        confidence,
+    };
+    let identity = InstinctEvent::PersonIdentityExtracted {
+        track_id: 1,
+        embedding: vec![0.5; 512],
+    };
+    assert!(
+        encode_obstacles_to_arrow(
+            &contract,
+            &[detection(0.9), detection(f32::NAN)]
+        )
+        .is_err()
+    );
+    assert!(
+        encode_obstacles_to_arrow(&contract, std::slice::from_ref(&identity))?
+            .is_none()
+    );
+    let batch =
+        encode_obstacles_to_arrow(&contract, &[detection(0.9), identity])?
+            .ok_or_else(|| anyhow::anyhow!("valid observation missing"))?;
+    assert_eq!(batch.len(), 1);
+    assert_eq!(
+        batch.column_names(),
+        ["id", "class", "cx", "cy", "width", "height", "confidence"]
+    );
+    Ok(())
+}
+
+#[test]
+fn camera_cannot_replace_the_output_contract_or_forward_private_metadata()
+-> anyhow::Result<()> {
+    use dora_node_api::{Parameter, get_integer_param, get_string_param};
+    let contract = ringil_core::ObstacleContract::load()?;
+    let provenance = ringil_dora::Provenance::new(
+        contract.owner(),
+        contract.source_hash(),
+    )?;
+    let mut input = dora_node_api::MetadataParameters::default();
+    let span = tracing::Span::none();
+    assert_eq!(
+        obstacle_metadata(&provenance, &span, camera_time(&input)?).len(),
+        2
+    );
+    for key in [
+        "source_sha256",
+        "gol_owner",
+        "private",
+        "open_telemetry_context",
+    ] {
+        input.insert(key.into(), Parameter::String("forged".into()));
+    }
+    input.insert("timestamp_ns".into(), Parameter::Integer(42));
+    let output = obstacle_metadata(&provenance, &span, camera_time(&input)?);
+    assert_eq!(output.len(), 3);
+    assert_eq!(get_integer_param(&output, "timestamp_ns"), Some(42));
+    assert_eq!(
+        get_string_param(&output, "source_sha256"),
+        Some(contract.source_hash())
+    );
+    assert!(get_string_param(&output, "gol_owner").is_some_and(|s| {
+        s.contains("ringil.perception") && s.contains("Obstacle")
+    }));
+    for bad in [
+        Parameter::Integer(0),
+        Parameter::Integer(-1),
+        Parameter::String("42".into()),
+    ] {
+        input.insert("timestamp_ns".into(), bad);
+        assert!(camera_time(&input).is_err());
     }
     Ok(())
 }

@@ -3,10 +3,11 @@
 use std::time::Instant;
 
 use anyhow::{Result, bail};
-use dora_node_api::{DoraNode, Event, MetadataParameters, Parameter};
+use dora_node_api::{DoraNode, Event, Parameter};
 use galadril_telemetry::{ConfigureTelemetry, TelemetryConfig};
 
-use crate::{Pipeline, Reading, State, telemetry::DoraTrace};
+use ringil_core::{Pipeline, Reading, State};
+use ringil_dora::{Provenance, telemetry::DoraTrace};
 
 pub fn run(mut latest: impl FnMut() -> Result<Option<Reading>>) -> Result<()> {
     let telemetry = TelemetryConfig::Library {
@@ -22,7 +23,8 @@ pub fn run(mut latest: impl FnMut() -> Result<Option<Reading>>) -> Result<()> {
         .with_unit("s")
         .build();
     let mut pipeline = Pipeline::start(Pipeline::BUDGET)?;
-    let owner = serde_json::to_string(pipeline.owner())?;
+    let provenance =
+        Provenance::new(pipeline.owner(), pipeline.source_hash())?;
     let (mut node, mut events) = DoraNode::init_from_env_force()?;
     let mut previous = None;
     while let Some(event) = events.recv() {
@@ -67,18 +69,12 @@ pub fn run(mut latest: impl FnMut() -> Result<Option<Reading>>) -> Result<()> {
             tracing::info!(state, "thermal state changed");
             previous = Some(event.state);
         }
-        let mut metadata = MetadataParameters::default();
-        metadata.insert("gol_owner".into(), Parameter::String(owner.clone()));
+        let mut metadata = provenance.metadata(&span);
         metadata.insert("timestamp_ns".into(), Parameter::Integer(timestamp));
         metadata.insert(
             "millicelsius".into(),
             Parameter::Integer(event.reading.millicelsius().into()),
         );
-        metadata.insert(
-            "source_sha256".into(),
-            Parameter::String(pipeline.source_hash().into()),
-        );
-        DoraTrace::inject(&span, &mut metadata);
         node.send_output("thermal_state".into(), metadata, state)?;
     }
     Ok(())
@@ -86,8 +82,8 @@ pub fn run(mut latest: impl FnMut() -> Result<Option<Reading>>) -> Result<()> {
 
 /// Only the boot-relative observation time crosses the middleware boundary.
 pub fn run_imu() -> Result<()> {
-    use crate::{Continuity, ImuStamp};
     use dora_node_api::arrow_v59::array::{Array, UInt64Array};
+    use ringil_core::{Continuity, ImuStamp};
 
     let telemetry = TelemetryConfig::Library {
         name: "ringil.imu",
@@ -99,7 +95,8 @@ pub fn run_imu() -> Result<()> {
     let rejected = meter.u64_counter("ringil.imu.rejected").build();
     let gaps = meter.u64_counter("ringil.imu.gaps").build();
     let mut pipeline = Pipeline::start_imu(Pipeline::BUDGET)?;
-    let owner = serde_json::to_string(pipeline.owner())?;
+    let provenance =
+        Provenance::new(pipeline.owner(), pipeline.source_hash())?;
     let (mut node, mut events) = DoraNode::init_from_env_force()?;
     while let Some(event) = events.recv() {
         let (data, input) = match event {
@@ -149,14 +146,8 @@ pub fn run_imu() -> Result<()> {
                 continue;
             },
         };
-        let mut metadata = MetadataParameters::default();
-        metadata.insert("gol_owner".into(), Parameter::String(owner.clone()));
+        let mut metadata = provenance.metadata(&span);
         metadata.insert("boot_us".into(), Parameter::Integer(boot));
-        metadata.insert(
-            "source_sha256".into(),
-            Parameter::String(pipeline.source_hash().into()),
-        );
-        DoraTrace::inject(&span, &mut metadata);
         node.send_output("continuity".into(), metadata, state)?;
     }
     Ok(())

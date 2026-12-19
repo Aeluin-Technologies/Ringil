@@ -10,7 +10,7 @@ use dora_node_api::{
     arrow_v59::array::{Array, StringArray},
     get_integer_param, get_string_param,
 };
-use ringil_bridge::telemetry::{DoraTrace, with_telemetry};
+use ringil_dora::telemetry::{DoraTrace, with_telemetry};
 
 #[derive(serde::Serialize)]
 struct Record<'a> {

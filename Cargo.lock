@@ -4935,16 +4935,14 @@ dependencies = [
  "galadril-telemetry",
  "opentelemetry",
  "opentelemetry-proto",
+ "ringil-core",
+ "ringil-dora",
  "serde",
  "serde_json",
- "sha2 0.11.3",
  "tokio",
  "tokio-stream",
  "tonic",
  "tracing",
- "tracing-opentelemetry",
- "tracing-subscriber",
- "vision-orchestration",
 ]
 
 [[package]]
@@ -4963,21 +4961,54 @@ dependencies = [
 ]
 
 [[package]]
+name = "ringil-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "galadril-ontology",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tracing",
+ "vision-orchestration",
+]
+
+[[package]]
+name = "ringil-dora"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dora-node-api",
+ "galadril-ontology",
+ "galadril-telemetry",
+ "opentelemetry",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-opentelemetry",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "ringil-perception"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",
+ "anyhow",
  "dejavu",
  "dora-node-api",
  "eyre",
  "fast_image_resize",
  "ffmpeg-next",
  "flume 0.12.0",
+ "galadril-telemetry",
  "image",
  "imageproc",
  "nalgebra 0.35.0",
  "ndarray",
  "ort",
+ "ringil-core",
+ "ringil-dora",
  "serde",
  "tracing",
 ]

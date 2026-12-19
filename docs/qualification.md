@@ -108,7 +108,7 @@ endpoint and checks the parent IDs received from the source, bridge and
 observer. It never imports ambient OTLP credentials or external endpoints
 into the dataflow. The trace starts at the Unix socket reader. It covers
 neither the ROS subscriber nor PX4. With export enabled, each trial delivered
-128 local round trips, one GOL gap and all 384 expected spans. The two
+128 local round trips, one GOL gap and all 384 expected spans. The three
 Nix trials also checked that every source trace ID was distinct.
 
 | Trial | p50 (ms) | p95 (ms) | p99 (ms) |
@@ -116,6 +116,7 @@ Nix trials also checked that every source trace ID was distinct.
 | Initial gRPC capture | 0.818 | 1.936 | 3.008 |
 | Nix with trace identity checks | 0.761 | 1.761 | 3.738 |
 | Nix with per-message clock checks | 0.733 | 2.008 | 3.795 |
+| Nix after core extraction | 0.748 | 1.751 | 4.035 |
 
 Scheduling varied between trials. Their difference does not isolate exporter cost.
 
@@ -154,7 +155,7 @@ A domain number alone provides no access control.
 
 ## Runtime decisions and engineering audit
 
-The [bridge manifest](../crates/ringil-bridge/Cargo.toml) pins the three
+The [workspace manifest](../Cargo.toml) pins the three
 Galadril crates to [f7a228e1](https://github.com/Aeluin-Technologies/Galadril/tree/f7a228e171809e00965dfffd974b85db341f2195).
 No Galadril code was copied, modified or vendored. Passerelle is pinned to
 `cfec46dac5a36b616da61cd45baeaf5e07b4051e`. Rust 1.99.1, Dora 1.2.0,
@@ -163,18 +164,26 @@ Arrow 59.3.3 and Zenoh 1.10.2 were used for this run. Dora's available
 type resolution is against the Lyrical REP-2016 description. Only the
 specific contracts tested here are claimed compatible.
 
+The [runtime dependency check](../tools/test_architecture.py) inspects
+workspace pins and the resolved Cargo tree of `ringil-core`. The bridge
+and perception binaries share this crate without depending on each other.
+The [Dora adapter](../crates/ringil-dora) owns the wire envelope and
+telemetry integration. All 15 core tests also passed independently with
+`cargo test --locked --offline -p ringil-core` using cached dependencies.
+
 The engineering, ontology, distributed pipelines, observability, security,
 property testing, performance and code quality guidance from Galadril maps
 to these boundaries.
 
 - **Contracts.** The domain accepts finite readings within physical bounds
   and positive boot stamps. The GOL parser and semantic analyser validate
-  embedded, local, effect-free ontologies. Both have version 1.1.0.
+  embedded, local, effect-free ontologies. The thermal and IMU modules
+  have version 1.1.0. The perception module has version 1.0.0.
   IMU elapsed time now uses unsigned 64-bit microseconds. The
-  [local adapter](../crates/ringil-bridge/src/gol/contract.rs) passes
+  [local adapter](../crates/ringil-core/src/gol/contract.rs) passes
   compiler-owned expressions through the portable contract decoder at startup.
   Galadril's `validation::Contract::check` evaluates each derivation and
-  the owner invariants for Observation and ImuInterval using bounded scalar
+  the owner invariants for Observation, ImuInterval and Obstacle using bounded scalar
   bindings. Only a false single derivation becomes a Boolean false. A failed
   invariant or unavailable fact rejects the sample. This path accepts no
   external contract, traverses no reference and grants no authorization.
@@ -185,7 +194,7 @@ to these boundaries.
   predicates change results, and incompatible versions or operators fail.
   Other entities and constraints describe the contract. They are not all
   runtime monitors.
-- **Execution.** Each stream reserves 250 millicores and 64 MiB with
+- **Execution.** Each thermal or IMU stream reserves 250 millicores and 64 MiB with
   `vision-orchestration::Supervisor`. Every settled ticket releases the
   worker. Only a validated result advances the watermark. These are admission budgets, distinct from systemd limits.
   ROS supplies the latest reading through a callable input port. Dora
@@ -207,7 +216,7 @@ to these boundaries.
   exposes rejection and gap counters, analysis duration and structured
   events. The bridge enables an exporter when
   `OTEL_EXPORTER_OTLP_ENDPOINT` is set. With the variable absent there is
-  no collector dependency or trace carrier allocation. The [Dora adapter](../crates/ringil-bridge/src/telemetry.rs)
+  no collector dependency or trace carrier allocation. The [Dora adapter](../crates/ringil-dora/src/telemetry.rs)
   accepts a single W3C version 00 parent within a 1,024-byte envelope,
   strips vendor state and baggage, and starts a fresh span for invalid
   input. Trace identity grants no authority. The [replay test](../crates/ringil-bridge/tests/otlp.rs)
@@ -222,9 +231,9 @@ to these boundaries.
   decisions including fallible propagation, and uses executable lines where
   branch counts are unavailable. CRAP is `CC + CC² × (1 − coverage)³`.
   Unmeasured functions and scores above 30 fail the check. The 10–30 band
-  requires review. On ARM64 Darwin, 36 Rust tests and 19 Python tests passed.
-  LLVM covered 2,232 of 2,449 executable lines in crate source trees (91.1%,
-  including inline tests and excluding examples). Of 137 functions, zero were unmapped, 15 scored 10–30,
+  requires review. On ARM64 Darwin, 41 Rust tests and 22 Python tests passed.
+  LLVM covered 2,485 of 2,704 executable lines in crate source trees (91.9%,
+  including inline tests and excluding examples). Of 154 functions, zero were unmapped, 14 scored 10–30,
   and none exceeded 30. The highest score was 26 for the wire class match.
   Review priorities include the binary embedding codec and input error
   handling. Linux-only manual FFmpeg video rendering was not exercised.
@@ -253,11 +262,31 @@ still allocate. No hard real-time guarantee follows from these results.
 
 ### Perception
 
+The [perception ontology](../crates/ringil-core/ontology/perception.gol)
+checks every tracked obstacle before Arrow publication. The nominal GOL
+owner is `ringil.perception` version 1.0.0, entity `Obstacle`. A malformed
+row rejects the entire output batch. The output excludes embeddings and
+copies only an optional positive integer `timestamp_ns` from the camera.
+The adapter supplies its own symbol, ontology digest and trace parent.
+This digest identifies the rule source only. Model weights require their
+own verification.
+
+GOL at the pinned revision [rejects floating-point ordering](https://github.com/Aeluin-Technologies/Galadril/blob/f7a228e171809e00965dfffd974b85db341f2195/platform/ontology/rust/tests/semantic.rs#L332).
+The [binding](../crates/ringil-core/src/gol/perception.rs) projects centers
+and extents into signed millipixels, rounding centers down and extents
+up. This preserves the sign tests for nonnegative centers and strictly
+positive dimensions. Confidence is rounded down in parts per billion,
+which distinguishes adjacent binary32 values at 1. Nonfinite values and
+integer overflow are rejected before conversion. Published Arrow fields
+retain the original Float32 coordinates, dimensions and score. Only
+axis-aligned boxes can be represented. Tests change the GOL score threshold
+and check that the compiled contract changes its decision.
+
 ORT 1.27.1 CPU uses a single process environment through the pinned
 `ort` 2.0.0-rc.15 Rust binding. This prerelease remains a dependency.
 Tests generate constant ONNX graphs, check input layout and letterbox
-projection, reject malformed outputs and preserve a track across two Dora
-frames. The optional worker has room for one waiting image. Embedding
+projection, reject malformed outputs and preserve a track across two valid
+Dora frames separated by an invalid timestamp. The optional worker has room for one waiting image. Embedding
 tests use generated values only. No identity data is transmitted.
 
 The [project YOLO26s release](https://github.com/Aeluin-Technologies/models/releases/tag/yolo26s)
