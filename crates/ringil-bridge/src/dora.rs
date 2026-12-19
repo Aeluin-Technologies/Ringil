@@ -6,7 +6,7 @@ use anyhow::{Result, bail};
 use dora_node_api::{DoraNode, Event, MetadataParameters, Parameter};
 use galadril_telemetry::{ConfigureTelemetry, TelemetryConfig};
 
-use crate::{Pipeline, Reading, State};
+use crate::{Pipeline, Reading, State, telemetry::DoraTrace};
 
 pub fn run(mut latest: impl FnMut() -> Result<Option<Reading>>) -> Result<()> {
     let telemetry = TelemetryConfig::Library {
@@ -15,6 +15,7 @@ pub fn run(mut latest: impl FnMut() -> Result<Option<Reading>>) -> Result<()> {
     }
     .configure()?;
     let meter = telemetry.meter();
+    let traces = DoraTrace::new(meter);
     let rejected = meter.u64_counter("ringil.observations.rejected").build();
     let elapsed = meter
         .f64_histogram("ringil.analysis.duration")
@@ -25,14 +26,20 @@ pub fn run(mut latest: impl FnMut() -> Result<Option<Reading>>) -> Result<()> {
     let (mut node, mut events) = DoraNode::init_from_env_force()?;
     let mut previous = None;
     while let Some(event) = events.recv() {
-        match event {
-            Event::Input { id, .. } if id.as_str() == "tick" => {},
+        let input = match event {
+            Event::Input { id, metadata, .. } if id.as_str() == "tick" => {
+                metadata
+            },
             Event::Stop(_) => break,
             Event::Error(_) | Event::NodeFailed { .. } => {
                 bail!("Dora input failed")
             },
             _ => continue,
-        }
+        };
+        let span = traces.enter(
+            &input.parameters,
+            || tracing::info_span!(parent: None, "ringil.thermal.tick"),
+        );
         let start = Instant::now();
         let (event, timestamp) = match latest().and_then(|sample| {
             sample
@@ -71,6 +78,7 @@ pub fn run(mut latest: impl FnMut() -> Result<Option<Reading>>) -> Result<()> {
             "source_sha256".into(),
             Parameter::String(pipeline.source_hash().into()),
         );
+        DoraTrace::inject(&span, &mut metadata);
         node.send_output("thermal_state".into(), metadata, state)?;
     }
     Ok(())
@@ -87,15 +95,18 @@ pub fn run_imu() -> Result<()> {
     }
     .configure()?;
     let meter = telemetry.meter();
+    let traces = DoraTrace::new(meter);
     let rejected = meter.u64_counter("ringil.imu.rejected").build();
     let gaps = meter.u64_counter("ringil.imu.gaps").build();
     let mut pipeline = Pipeline::start_imu(Pipeline::BUDGET)?;
     let owner = serde_json::to_string(pipeline.owner())?;
     let (mut node, mut events) = DoraNode::init_from_env_force()?;
     while let Some(event) = events.recv() {
-        let data = match event {
-            Event::Input { id, data, .. } if id.as_str() == "imu_time_us" => {
-                data.into_inner()
+        let (data, input) = match event {
+            Event::Input { id, data, metadata }
+                if id.as_str() == "imu_time_us" =>
+            {
+                (data.into_inner(), metadata)
             },
             Event::Stop(_) => break,
             Event::Error(_) | Event::NodeFailed { .. } => {
@@ -103,6 +114,10 @@ pub fn run_imu() -> Result<()> {
             },
             _ => continue,
         };
+        let span = traces.enter(
+            &input.parameters,
+            || tracing::info_span!(parent: None, "ringil.imu.observe"),
+        );
         let Some(array) = data
             .as_any()
             .downcast_ref::<UInt64Array>()
@@ -141,6 +156,7 @@ pub fn run_imu() -> Result<()> {
             "source_sha256".into(),
             Parameter::String(pipeline.source_hash().into()),
         );
+        DoraTrace::inject(&span, &mut metadata);
         node.send_output("continuity".into(), metadata, state)?;
     }
     Ok(())

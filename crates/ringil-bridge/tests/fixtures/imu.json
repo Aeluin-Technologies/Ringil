@@ -3,11 +3,11 @@
   "outputs": ["continuity"],
   "events": [
     {"type":"Input","id":"imu_time_us","time_offset_secs":0.0,"data_type":"UInt64","data":[0]},
-    {"type":"Input","id":"imu_time_us","time_offset_secs":0.01,"data_type":"UInt64","data":[4000]},
+    {"type":"Input","id":"imu_time_us","time_offset_secs":0.01,"data_type":"UInt64","data":[4000],"metadata":{"open_telemetry_context":{"String":"traceparent:00-11111111111111111111111111111111-2222222222222222-01;tracestate:vendor=private;"}}},
     {"type":"Input","id":"imu_time_us","time_offset_secs":0.015,"data_type":"UInt64","data":[9223372036854775808]},
     {"type":"Input","id":"imu_time_us","time_offset_secs":0.02,"data_type":"UInt64","data":[8000]},
     {"type":"Input","id":"imu_time_us","time_offset_secs":0.03,"data_type":"UInt64","data":[8000]},
-    {"type":"Input","id":"imu_time_us","time_offset_secs":0.04,"data_type":"UInt64","data":[28000]},
+    {"type":"Input","id":"imu_time_us","time_offset_secs":0.04,"data_type":"UInt64","data":[28000],"metadata":{"open_telemetry_context":{"String":"traceparent:malformed;"}}},
     {"type":"Stop","time_offset_secs":0.05}
   ]
 }
