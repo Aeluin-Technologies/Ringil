@@ -101,3 +101,18 @@ pub enum InstinctEvent {
     },
     TrackLost(u64),
 }
+
+#[test]
+fn wire_classes_roundtrip_without_wrapping_unknown_values() {
+    for id in 0..=255 {
+        let class = ObjectClass::from(id);
+        if matches!(id, 0..=7 | 10..=17 | 20..=23 | 30..=34) {
+            assert_eq!(i64::from(class as u8), id);
+        } else {
+            assert_eq!(class, ObjectClass::Unknown);
+        }
+    }
+    for id in [-1, 256, i64::MAX] {
+        assert_eq!(ObjectClass::from(id), ObjectClass::Unknown);
+    }
+}

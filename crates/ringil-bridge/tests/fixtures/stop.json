@@ -1,0 +1,1 @@
+{"id":"analysis","outputs":["thermal_state"],"events":[{"time_offset_secs":0.1,"type":"Input","id":"tick"},{"time_offset_secs":0.2,"type":"Stop"}]}

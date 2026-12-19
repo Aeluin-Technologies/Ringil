@@ -12,11 +12,13 @@ pub fn decode(
     };
     eyre::ensure!(
         matches!(stride, 8 | 16 | 32)
+            && index < 2 * (640 / stride).pow(2)
+            && (0.0..=1.0).contains(&score)
             && points.len() == 10
             && points
                 .iter()
                 .chain(distances)
-                .all(|value| value.is_finite()),
+                .all(|value| (value * stride as f32).is_finite()),
         "invalid anchor"
     );
     let row = index / 2;
@@ -88,4 +90,19 @@ fn rejects_partial_tensor_rows() {
     assert!(decode(0, 8, &[0.0; 4], &[0.0; 9], 0.9).is_err());
     assert!(decode(0, 8, &[0.0; 4], &[f32::NAN; 10], 0.9).is_err());
     assert!(decode(0, 8, &[0.0; 4], &[0.0; 10], 0.9).is_ok());
+}
+
+#[test]
+fn nms_keeps_distinct_faces_and_best_overlapping_score() -> eyre::Result<()> {
+    let candidate =
+        |index, score| decode(index, 8, &[1.0; 4], &[0.0; 10], score);
+    let kept = nms(
+        vec![candidate(0, 0.6)?, candidate(1, 0.9)?, candidate(8, 0.7)?],
+        0.4,
+    );
+    assert_eq!(kept.iter().map(|f| f.score).collect::<Vec<_>>(), [0.9, 0.7]);
+    assert!(candidate(12800, 0.9).is_err());
+    assert!(candidate(0, f32::NAN).is_err());
+    assert!(decode(0, 8, &[f32::MAX; 4], &[0.0; 10], 0.8).is_err());
+    Ok(())
 }
