@@ -20,7 +20,7 @@ pub const SOURCE: &str = include_str!("../ontology/telemetry.gol");
 pub struct Rules {
     lower: Condition,
     upper: Condition,
-    checks: Contract,
+    pub(super) checks: Contract,
     pub digest: [u8; 32],
 }
 
@@ -97,7 +97,7 @@ pub const IMU_SOURCE: &str = include_str!("../ontology/imu.gol");
 
 pub struct ImuRules {
     gap: Condition,
-    checks: Contract,
+    pub(super) checks: Contract,
 }
 
 impl ImuRules {

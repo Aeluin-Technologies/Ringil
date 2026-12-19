@@ -78,6 +78,10 @@ impl Stream {
 }
 
 impl ImuPipeline {
+    pub(crate) fn owner(&self) -> &galadril_ontology::SymbolRef {
+        self.rules.checks.owner()
+    }
+
     pub fn source_hash(&self) -> &str {
         &self.stream.source_hash
     }
@@ -113,6 +117,10 @@ impl Pipeline {
             stream: Stream::admit(capacity, "imu", digest)?,
             rules,
         })
+    }
+
+    pub(crate) fn owner(&self) -> &galadril_ontology::SymbolRef {
+        self.rules.checks.owner()
     }
 
     pub fn source_hash(&self) -> &str {

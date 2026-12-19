@@ -25,14 +25,21 @@ The [thermal rules](crates/ringil-bridge/ontology/telemetry.gol) classify
 300,000 observations into equal groups. Below −20 °C is cold and 60 °C or
 above is hot. The [IMU rule](crates/ringil-bridge/ontology/imu.gol) emits
 `First`, `Continuous`, then `Gap` for 4,000, 8,000 and 28,000 µs. The
-fixture also injects zero and a duplicate, both rejected. These are
+fixture also injects zero, an out-of-range Dora timestamp and a duplicate.
+The bridge rejects all three and continues. These are
 diagnostics and carry no authority to control the vehicle.
+
+To receive live telemetry from PX4 SIH through three processes under
+`dora run`, follow the [isolated SIH procedure](docs/qualification.md#reproduction).
+The observer independently verifies the GOL symbol, source digest, boot time
+and state of each event. No PX4 command is sent by these nodes.
 
 ## Components
 
 - [ringil-bridge](crates/ringil-bridge) uses Galadril's pinned Rust GOL
-  parser, semantic analysis, worker admission and telemetry. The typed
-  observation boundary keeps transport APIs out of the domain.
+  parser, semantic analysis, scalar contract evaluator, worker admission
+  and telemetry. The typed observation boundary keeps transport APIs
+  out of the domain.
 - [ringil-perception](crates/ringil-perception) decodes ROS images in
   Arrow, evaluates an ONNX detector and tracks obstacles. It runs separately
   from the flight controller. Optional embedding extraction defaults to off.

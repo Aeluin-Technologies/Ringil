@@ -23,6 +23,8 @@ in {
     wants = ["ringil-zenoh.service"];
 
     environment = {
+      DORA_ZENOH_MULTICAST = "off";
+      DORA_ZENOH_CONFIG_OVERLAY = "${./dora-loopback.json}";
       ROS_DOMAIN_ID = "42";
       AMENT_PREFIX_PATH = "${pkgs.rosPackages.lyrical.std-msgs}";
       ZENOH_SESSION_CONFIG_URI = config.environment.variables.ZENOH_SESSION_CONFIG_URI;
@@ -30,7 +32,10 @@ in {
     };
 
     serviceConfig = {
-      ExecStart = "${doraCli}/bin/dora run ${dataflow} --log-format json";
+      # Dora writes its runtime state beside the graph. Keep the graph immutable.
+      BindReadOnlyPaths = ["${dataflow}:/run/ringil/dataflow.yml"];
+      ExecStart = "${doraCli}/bin/dora run /run/ringil/dataflow.yml --log-format json";
+      UnsetEnvironment = ["ZENOH_CONFIG" "DORA_ZENOH_LISTEN_EXTRA" "DORA_ZENOH_CONNECT" "DORA_ZENOH_LISTEN"];
       Restart = "on-failure";
       RestartSec = "3s";
       RuntimeDirectory = "ringil";

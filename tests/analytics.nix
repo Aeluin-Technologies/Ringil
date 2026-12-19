@@ -21,4 +21,9 @@ in
   assert !(builtins.elem "ringil-ros2.service" (unit.requires or []));
   assert !(builtins.elem "wg-quick-wg-galadril.service" (unit.after or []));
   assert builtins.match ".*/bin/dora run .*" execution.ExecStart != null;
+  assert unit.environment.DORA_ZENOH_MULTICAST == "off";
+  assert builtins.elem "ZENOH_CONFIG" execution.UnsetEnvironment;
+  assert builtins.match ".*dora-loopback.json" unit.environment.DORA_ZENOH_CONFIG_OVERLAY != null;
+  assert builtins.elem "/config/ringil-dataflow.yml:/run/ringil/dataflow.yml" execution.BindReadOnlyPaths;
+  assert builtins.match ".*/bin/dora run /run/ringil/dataflow.yml .*" execution.ExecStart != null;
   assert unit.environment.ROS_DOMAIN_ID == "42"; true

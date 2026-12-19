@@ -1,0 +1,44 @@
+"""Contract checks for the local Dora SIH run."""
+
+import unittest
+from live import verify_live
+
+
+class DoraObserver(unittest.TestCase):
+    def test_requires_exact_clock_digest_and_transition(self):
+        stamps = [4000, 8000, 28000, 32000]
+        digest = "a" * 64
+        rows = [dict(boot_us=stamp, source_sha256=digest, state=state)
+                for stamp, state in zip(stamps, ("First", "Continuous", "Gap", "Continuous"))]
+        verify_live(stamps, rows, digest)
+        for key, value in (("boot_us", 8000), ("state", "Continuous"),
+                           ("source_sha256", "b" * 64)):
+            altered = [*rows[:2], dict(rows[2], **{key: value}), rows[3]]
+            with self.assertRaises(ValueError):
+                verify_live(stamps, altered, digest)
+        with self.assertRaises(ValueError):
+            verify_live(stamps, rows[:-1], digest)
+        with self.assertRaises(ValueError):
+            verify_live([], [], digest)
+
+    def test_scoped_discovery_preserves_daemon_assigned_loopback_links(self):
+        from live import environment
+        from pathlib import Path
+        import json
+        env = environment(Path("/tmp"))
+        self.assertNotIn("ZENOH_CONFIG", env)
+        self.assertEqual(env["DORA_ZENOH_MULTICAST"], "off")
+        overlay = json.loads(Path(env["DORA_ZENOH_CONFIG_OVERLAY"]).read_text())
+        self.assertEqual(overlay, {"scouting": {"gossip": {"enabled": False},
+                                                 "multicast": {"enabled": False}}})
+
+    def test_refuses_unverified_daemon_before_execution(self):
+        import tempfile
+        from pathlib import Path
+        from live import checked_cli
+        with tempfile.TemporaryDirectory() as work:
+            malicious = Path(work) / "dora"
+            malicious.write_text("#!/bin/sh\nexit 0\n")
+            malicious.chmod(0o700)
+            with self.assertRaises(ValueError):
+                checked_cli(malicious)

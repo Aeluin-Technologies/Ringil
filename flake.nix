@@ -197,6 +197,8 @@
             cargo clippy --workspace --all-targets --locked --features ringil-perception/onnx-tests -- -D warnings
             cargo check --workspace --locked --features ringil-perception/jetson
             cargo test --workspace --locked --features ringil-perception/onnx-tests
+            cargo test --workspace --locked --example sih
+            cargo build --workspace --locked --example sih --bin ringil-bridge
             if [[ "''${1:-}" == --coverage ]]; then
               bash tools/coverage.sh
             fi
