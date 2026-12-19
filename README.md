@@ -31,8 +31,13 @@ diagnostics and carry no authority to control the vehicle.
 
 To receive live telemetry from PX4 SIH through three processes under
 `dora run`, follow the [isolated SIH procedure](docs/qualification.md#reproduction).
-The observer independently verifies the GOL symbol, source digest, boot time
-and state of each event. No PX4 command is sent by these nodes.
+The observer verifies both GOL symbols, the source digest, all six axes,
+the sensor times, integration windows, calibration counters, clipping masks
+and derived states on every event. The `--imu` input now requires a 52-byte
+`sensor_combined_cdr` Arrow UInt8 array with the pinned `ros_type_hash`
+metadata. The scalar `imu_time_us` fixture has been replaced. Only the
+typed Lyrical route has passed. The [raw wire check](docs/qualification.md#imu-wire-contract)
+and router replacement remain open. No PX4 command is sent by these nodes.
 
 The standard tests decode the [reference clip](crates/ringil-perception/tests/test_sample.mp4)
 and run a generated ONNX detector, tracking and GOL validation over all

@@ -165,6 +165,11 @@ async fn exported_observations_preserve_parentage_and_correlated_warnings()
     assert!(
         evidence
             .counters
+            .contains(&("ringil.imu.clipped".into(), 1))
+    );
+    assert!(
+        evidence
+            .counters
             .contains(&("ringil.imu.rejected".into(), 3))
     );
     let spans: Vec<_> = evidence

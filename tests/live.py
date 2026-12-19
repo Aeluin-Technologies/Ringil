@@ -9,12 +9,12 @@ from pathlib import Path
 import platform
 import shutil
 import socket
-import struct
 import subprocess
 import tarfile
 import tempfile
 import time
 
+from px4_observer import BODY, HEADER, inspect_cdr
 from px4_native import bundle, capture, verify
 
 
@@ -68,19 +68,27 @@ def install(work, cache):
     return checked_cli(binary)
 
 
-def verify_live(stamps, rows, digest):
-    if not stamps or len(stamps) != len(rows):
+def verify_live(samples, rows, digest):
+    if not samples or len(samples) != len(rows):
         raise ValueError("Incomplete Dora stream")
     previous = None
-    for stamp, row in zip(stamps, rows):
+    for raw, row in zip(samples, rows):
+        stamp = inspect_cdr(raw)
         if previous is None:
             state = "First"
         else:
             if stamp <= previous:
                 raise ValueError("Non-monotonic boot time")
             state = "Gap" if stamp - previous >= 20_000 else "Continuous"
-        if row != dict(boot_us=stamp, source_sha256=digest, state=state):
-            raise ValueError("Dora lost ordering, provenance or continuity")
+        _, x, y, z, dt, offset, a, b, c, period, accel, gyro, ac, gc = BODY.unpack_from(raw, len(HEADER))
+        expected = dict(boot_us=stamp, source_sha256=digest, state=state,
+                        acceleration_time_us=stamp + offset, gyro_rad_s=[x, y, z],
+                        acceleration_m_s2=[a, b, c], gyro_integration_us=dt,
+                        acceleration_integration_us=period, acceleration_clipping=accel,
+                        gyro_clipping=gyro, acceleration_calibration=ac, gyro_calibration=gc,
+                        clipped=bool(accel | gyro))
+        if json.dumps(row, sort_keys=True) != json.dumps(expected, sort_keys=True):
+            raise ValueError("Dora lost ordering, provenance or IMU facts")
         previous = stamp
 
 
@@ -91,12 +99,12 @@ def descriptor(target):
   - id: sensor
     path: {adapter}
     args: source
-    outputs: [imu_time_us]
+    outputs: [sensor_combined_cdr]
   - id: analysis
     path: {bridge}
     args: --imu
     inputs:
-      imu_time_us: sensor/imu_time_us
+      sensor_combined_cdr: sensor/sensor_combined_cdr
     outputs: [continuity]
   - id: observer
     path: {adapter}
@@ -153,7 +161,7 @@ def flow(work, binary):
                 with rx.makefile("rb") as responses:
                     yield tx, responses
                     tx.shutdown(socket.SHUT_WR)
-                    if responses.readline(512):
+                    if responses.readline(1024):
                         raise ValueError("Unexpected trailing events")
             if process.wait(timeout=12):
                 raise RuntimeError(f"Dora failed with status {process.returncode}")
@@ -172,15 +180,15 @@ def measure(work, binary, acquire):
     rows = []
     latency = []
     with flow(work, binary) as (source, responses):
-        def forward(stamp):
+        def forward(raw):
             start = time.monotonic_ns()
-            source.sendall(struct.pack("<Q", stamp))
-            row = json.loads(responses.readline(512))
+            source.sendall(raw)
+            row = json.loads(responses.readline(1024))
             latency.append(time.monotonic_ns() - start)
             rows.append(row)
 
-        stamps = acquire(forward)
-    verify_live(stamps, rows, digest)
+        samples = acquire(forward)
+    verify_live(samples, rows, digest)
     latency.sort()
     percentiles = [latency[(len(rows) * p - 1) // 100] for p in (50, 95, 99)]
     logging.info("Dora live samples=%d roundtrip_ns p50/p95/p99=%s", len(rows), percentiles)
