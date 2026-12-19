@@ -201,6 +201,8 @@
             cargo build --workspace --locked --example sih --bin ringil-bridge
             if [[ "''${1:-}" == --coverage ]]; then
               bash tools/coverage.sh
+            elif [[ "''${1:-}" == --trace-sih ]]; then
+              RINGIL_TRACE_SIH=1 cargo test --workspace --locked --test otlp -- --nocapture
             fi
           '';
         };

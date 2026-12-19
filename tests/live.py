@@ -121,10 +121,15 @@ def accept(listener, process):
     raise TimeoutError("Dora did not start")
 
 
-def environment(work):
+def environment(work, port=None):
     policy = Path("infrastructure/nix/modules/ringil/dora-loopback.json").resolve(strict=True)
-    return dict(HOME=str(work), PATH=os.defpath, RINGIL_SIH_DIR=str(work),
+    env = dict(HOME=str(work), PATH=os.defpath, RINGIL_SIH_DIR=str(work),
                 DORA_ZENOH_MULTICAST="off", DORA_ZENOH_CONFIG_OVERLAY=str(policy))
+    if port is not None:
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise ValueError("Invalid local OTLP port")
+        env.update(OTEL_EXPORTER_OTLP_ENDPOINT=f"http://127.0.0.1:{port}", RUST_LOG="info")
+    return env
 
 
 @contextmanager
@@ -132,7 +137,8 @@ def flow(work, binary):
     target = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve() / "debug"
     config = work / "sih.yml"
     config.write_text(descriptor(target))
-    env = environment(work)
+    port = os.environ.get("RINGIL_SIH_OTLP_PORT")
+    env = environment(work, int(port) if port is not None else None)
     with ExitStack() as stack:
         listeners = []
         for name in ("input", "output"):

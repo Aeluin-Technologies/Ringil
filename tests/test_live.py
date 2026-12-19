@@ -42,3 +42,17 @@ class DoraObserver(unittest.TestCase):
             malicious.chmod(0o700)
             with self.assertRaises(ValueError):
                 checked_cli(malicious)
+
+    def test_trace_collector_is_loopback_only(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from live import environment
+        with patch.dict("os.environ", {"OTEL_EXPORTER_OTLP_ENDPOINT": "http://outside",
+                                       "OTEL_EXPORTER_OTLP_HEADERS": "secret"}, clear=True):
+            self.assertNotIn("OTEL_EXPORTER_OTLP_ENDPOINT", environment(Path("/tmp")))
+            env = environment(Path("/tmp"), 4281)
+            self.assertEqual(env["OTEL_EXPORTER_OTLP_ENDPOINT"], "http://127.0.0.1:4281")
+            self.assertNotIn("OTEL_EXPORTER_OTLP_HEADERS", env)
+        for port in (0, 65536, -1, "1@example.com"):
+            with self.assertRaises(ValueError):
+                environment(Path("/tmp"), port)

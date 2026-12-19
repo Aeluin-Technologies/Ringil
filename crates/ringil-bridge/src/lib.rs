@@ -10,3 +10,4 @@ pub use domain::{Continuity, Event, ImuStamp, Reading, State};
 pub mod dora;
 pub mod ros;
 pub mod simulation;
+pub mod telemetry;

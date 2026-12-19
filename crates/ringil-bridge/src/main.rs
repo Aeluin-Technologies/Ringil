@@ -3,7 +3,7 @@ use dora_ros2_bridge::{
     transport::zenoh::compatibility::TypeDescriptionResolver,
     transport::zenoh::{Context, ContextOptions},
 };
-use galadril_telemetry::{ConfigureTelemetry, TelemetryConfig};
+use ringil_bridge::telemetry::with_telemetry;
 use ringil_bridge::{dora, ros::TemperatureTopic};
 
 fn main() -> Result<()> {
@@ -17,32 +17,9 @@ fn main() -> Result<()> {
         },
         _ => anyhow::bail!("expected --simulate or --imu"),
     };
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?;
-    let _guard = runtime.enter();
-    let otlp = std::env::var_os("OTEL_EXPORTER_OTLP_ENDPOINT").is_some();
-    let telemetry = if otlp {
-        Some(
-            TelemetryConfig::Binary {
-                name: "ringil-bridge",
-                version: env!("CARGO_PKG_VERSION"),
-            }
-            .configure()?,
-        )
-    } else {
-        tracing_subscriber::fmt()
-            .with_target(false)
-            .try_init()
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        None
-    };
-    let result = if imu { dora::run_imu() } else { run(&runtime) };
-    if let Some(telemetry) = telemetry {
-        telemetry.shutdown()?;
-    }
-    result
+    with_telemetry("ringil-bridge", |runtime| {
+        if imu { dora::run_imu() } else { run(runtime) }
+    })
 }
 
 fn run(runtime: &tokio::runtime::Runtime) -> Result<()> {

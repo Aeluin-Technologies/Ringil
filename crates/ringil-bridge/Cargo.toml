@@ -10,6 +10,8 @@ workspace = true
 
 [dependencies]
 anyhow = "1"
+opentelemetry = { version = "0.32", default-features = false, features = ["trace","metrics"] }
+tracing-opentelemetry = { version = "0.33", default-features = false }
 dora-node-api.workspace = true
 dora-ros2-bridge = { version = "=1.2.0", default-features = false, features = ["rmw-zenoh", "ros2-kilted"] }
 galadril-ontology = { git = "https://github.com/Aeluin-Technologies/Galadril.git", rev = "f7a228e171809e00965dfffd974b85db341f2195", default-features = false, features = ["parser", "archive"] }
@@ -21,3 +23,8 @@ sha2 = "0.11"
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+opentelemetry-proto = { version = "0.32", default-features = false, features = ["gen-tonic", "trace", "logs", "metrics"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+tonic = "0.14"

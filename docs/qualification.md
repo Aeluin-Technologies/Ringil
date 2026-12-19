@@ -17,6 +17,7 @@ export RINGIL_ROS_CACHE="$(mktemp -d)"
 python3 -B tests/sitl.py
 python3 -B tests/lyrical.py
 python3 -B tests/live.py
+nix run .#test --accept-flake-config -- --trace-sih
 python3 -B tests/px4_native.py
 python3 -B tests/px4_native.py --router-restart
 ```
@@ -90,7 +91,7 @@ only IPv4 loopback endpoints. The PX4 router runs in its own network namespace.
 The Nix service uses the same overlay and mounts its immutable graph inside
 the writable runtime directory. Its systemd unit has only been checked statically.
 
-On the final trial the probe reported 2,276,000 µs before removing the
+On an uninstrumented trial the probe reported 2,276,000 µs before removing the
 subscription and 2,628,000 µs after restoring it. The bridge reported
 exactly one gap. All three Dora processes exited successfully. The source
 link used the reliable daemon path after its direct startup handshake
@@ -100,6 +101,16 @@ JSON response was 0.355 ms at p50, 0.730 ms at p95 and 1.748 ms at p99
 over 128 samples. The test allows one outstanding request. Timing excludes
 PX4, ROS, container output buffering and physical transport. It provides
 no estimate of peak throughput or one-way sensor latency.
+
+The `--trace-sih` run starts a transient OTLP/gRPC collector on an
+OS-assigned IPv4 loopback port. It repeats the live trial with an explicit
+endpoint and checks the parent IDs received from the source, bridge and
+observer. It never imports ambient OTLP credentials or external endpoints
+into the dataflow. The trace starts at the Unix socket reader. It covers
+neither the ROS subscriber nor PX4. With export enabled the measured p50,
+p95 and p99 were 0.818, 1.936 and 3.008 ms for 128 local round trips.
+The collector received all 384 expected spans. These are separate runs with
+uncontrolled scheduling. Their difference does not isolate exporter cost.
 
 The reference needs [Fast DDS 3.6.x and Micro XRCE Agent 3.0.2](https://docs.px4.io/main/en/middleware/uxrce_dds)
 with `CONFIG_UXRCE_DDS_CLIENT_USE_DDS_V3=y`. The upstream default is off.
@@ -182,8 +193,15 @@ to these boundaries.
   bytes and does not authenticate a publisher. The shared telemetry crate
   exposes rejection and gap counters, analysis duration and structured
   events. The bridge enables an exporter when
-  `OTEL_EXPORTER_OTLP_ENDPOINT` is set. End-to-end trace propagation and
-  durable provenance exchange still require integration tests.
+  `OTEL_EXPORTER_OTLP_ENDPOINT` is set. With the variable absent there is
+  no collector dependency or trace carrier allocation. The [Dora adapter](../crates/ringil-bridge/src/telemetry.rs)
+  accepts a single W3C version 00 parent within a 1,024-byte envelope,
+  strips vendor state and baggage, and starts a fresh span for invalid
+  input. Trace identity grants no authority. The [replay test](../crates/ringil-bridge/tests/otlp.rs)
+  checks six spans, three rejected samples, one gap, four correlated warnings
+  and one malformed carrier at the actual gRPC boundary. The live test
+  separately checks propagation through the Dora daemon. Export under
+  prolonged collector loss and durable provenance exchange remain unqualified.
 - **Quality.** The locked Nix app checks formatting, Clippy with warnings
   denied, Rust tests, generated ONNX fixtures, the Jetson feature build
   check, Python tests and Nix policy assertions. The coverage mode instruments
@@ -191,9 +209,9 @@ to these boundaries.
   decisions including fallible propagation, and uses executable lines where
   branch counts are unavailable. CRAP is `CC + CC² × (1 − coverage)³`.
   Unmeasured functions and scores above 30 fail the check. The 10–30 band
-  requires review. On ARM64 Darwin, 34 Rust tests and 15 Python tests passed.
-  LLVM covered 2,115 of 2,334 executable lines in crate source trees (90.6%,
-  including inline tests and excluding examples). Of 128 functions, zero were unmapped, 16 scored 10–30,
+  requires review. On ARM64 Darwin, 36 Rust tests and 16 Python tests passed.
+  LLVM covered 2,232 of 2,449 executable lines in crate source trees (91.1%,
+  including inline tests and excluding examples). Of 137 functions, zero were unmapped, 15 scored 10–30,
   and none exceeded 30. The highest score was 26 for the wire class match.
   Review priorities include the binary embedding codec and input error
   handling. Linux-only manual FFmpeg video rendering was not exercised.

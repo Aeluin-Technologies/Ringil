@@ -10,6 +10,7 @@ use dora_node_api::{
     arrow_v59::array::{Array, StringArray},
     get_integer_param, get_string_param,
 };
+use ringil_bridge::telemetry::{DoraTrace, with_telemetry};
 
 #[derive(serde::Serialize)]
 struct Record<'a> {
@@ -69,6 +70,8 @@ fn source(stream: UnixStream) -> Result<()> {
     let (mut node, mut events) = DoraNode::init_from_env_force()?;
     let mut reader = BufReader::new(stream);
     let output = dora_node_api::dora_core::config::DataId::from("imu_time_us");
+    let traces =
+        DoraTrace::new(&opentelemetry::global::meter("ringil.sih.source"));
     while let Some(time) = read_stamp(&mut reader)? {
         match events.try_recv() {
             Ok(Event::Stop(_)) | Err(TryRecvError::Closed) => break,
@@ -77,7 +80,13 @@ fn source(stream: UnixStream) -> Result<()> {
             },
             Err(TryRecvError::Empty) | Ok(_) => {},
         }
-        node.send_output(output.clone(), MetadataParameters::default(), time)?;
+        let mut metadata = MetadataParameters::default();
+        let span = traces.enter(
+            &metadata,
+            || tracing::info_span!(parent: None, "ringil.sih.source"),
+        );
+        DoraTrace::inject(&span, &mut metadata);
+        node.send_output(output.clone(), metadata, time)?;
     }
     Ok(())
 }
@@ -85,12 +94,18 @@ fn source(stream: UnixStream) -> Result<()> {
 fn observe(mut stream: UnixStream) -> Result<()> {
     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
     let (_node, mut events) = DoraNode::init_from_env_force()?;
+    let traces =
+        DoraTrace::new(&opentelemetry::global::meter("ringil.sih.observe"));
     let mut buffer = Vec::with_capacity(192);
     while let Some(event) = events.recv() {
         match event {
             Event::Input { id, data, metadata }
                 if id.as_str() == "continuity" =>
             {
+                let _span = traces.enter(
+                    &metadata.parameters,
+                    || tracing::info_span!(parent: None, "ringil.sih.observe"),
+                );
                 let array = data.into_inner();
                 let values = array
                     .as_any()
@@ -113,20 +128,19 @@ fn observe(mut stream: UnixStream) -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_target(false)
-        .try_init()
-        .map_err(|error| anyhow::anyhow!("{error}"))?;
     let role = std::env::args().nth(1).context("expected role")?;
     let endpoint = std::env::var_os("RINGIL_SIH_DIR")
         .context("missing simulation directory")?;
     let connect = |name: &str| {
         UnixStream::connect(std::path::Path::new(&endpoint).join(name))
     };
-    tracing::info!(%role, "starting isolated SIH node");
     match role.as_str() {
-        "source" => source(connect("input")?),
-        "observe" => observe(connect("output")?),
+        "source" => {
+            with_telemetry("ringil-sih-source", |_| source(connect("input")?))
+        },
+        "observe" => with_telemetry("ringil-sih-observer", |_| {
+            observe(connect("output")?)
+        }),
         _ => bail!("unknown SIH role"),
     }
 }
