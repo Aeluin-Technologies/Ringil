@@ -13,7 +13,7 @@ flume = "0.12"
 serde.workspace = true
 tracing.workspace = true
 anyhow.workspace = true
-ringil-core.workspace = true
+ringil-core = { workspace = true, features = ["phase-one"] }
 ringil-dora.workspace = true
 galadril-telemetry.workspace = true
 opentelemetry.workspace = true

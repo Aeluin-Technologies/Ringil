@@ -22,7 +22,9 @@ fn admits_only_well_formed_visual_observations() -> anyhow::Result<()> {
         "ringil.perception"
     );
     assert_eq!(contract.owner().version().to_string(), "1.0.0");
-    let digest = Sha256::digest(include_bytes!("../ontology/perception.gol"));
+    let digest = Sha256::digest(include_bytes!(
+        "../../../tests/fixtures/gol/perception.gol"
+    ));
     let (pairs, remainder) =
         contract.source_hash().as_bytes().as_chunks::<2>();
     assert!(remainder.is_empty());

@@ -40,6 +40,18 @@ def fixture(path, size, outputs, metadata=None, *, pixel_score=False):
 
 
 def generate(root):
+    scalar = helper.make_graph(
+        [helper.make_node("Mul", ["value", "coefficient"], ["score"])],
+        "scalar",
+        [helper.make_tensor_value_info("value", TensorProto.INT32, [1])],
+        [helper.make_tensor_value_info("score", TensorProto.INT32, [1])],
+        initializer=[numpy_helper.from_array(np.array([2], dtype=np.int32), "coefficient")],
+    )
+    model = helper.make_model(scalar, opset_imports=[helper.make_opsetid("", 17)], ir_version=9)
+    checker.check_model(model)
+    with (root / "scalar.onnx").open("xb") as output:
+        save(model, output)
+
     models = root / "buffalo_s"
     models.mkdir()
     detection = np.array([[[8, 8, 56, 56, 0.5, 0]]], dtype=np.float32)

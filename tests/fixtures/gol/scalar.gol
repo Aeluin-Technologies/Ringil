@@ -1,0 +1,9 @@
+ontology lab.scalar version "1.0.0" {
+    entity Sample {
+        field observation: i32;
+        field score: i32;
+        field event: bool;
+    }
+    invariant Range on Sample { observation >= 0 }
+    derive Detect on Sample.event: bool = score >= 40;
+}

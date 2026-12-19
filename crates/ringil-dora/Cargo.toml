@@ -16,6 +16,6 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-opentelemetry = { version = "0.33", default-features = false }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-galadril-ontology.workspace = true
+galadril-ontology = { workspace = true, features = ["archive"] }
 galadril-telemetry.workspace = true
 opentelemetry.workspace = true

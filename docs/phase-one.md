@@ -1,5 +1,8 @@
 # Ringil phase one
 
+This is the historical baseline. The [distribution profile](distribution.md)
+records the subsequent changes to GOL binding, activation and offline replay.
+
 The deliverable is a local analytics runtime for recorded data and isolated
 simulation. **There is no approved flight or production configuration.**
 The two offline examples in the [quick start](../README.md#run-locally)
@@ -65,7 +68,7 @@ timestamps. Callers must handle the result before setting the payload.
 
 | Area | Debt and evidence needed to close it |
 | --- | --- |
-| GOL extraction | The current API requires the archive feature and a local projection of compiler-owned predicates into the portable decoder. After extraction, use a supported shared binding API, pin it and replay the same rejection and provenance tests. No parser or runtime fork is maintained here. |
+| GOL extraction | Phase one used a local projection into the portable decoder. The [shared binding API](distribution.md#ownership) now replaces that projection and the default core no longer enables the archive feature. |
 | Pipeline semantics | Local effects are limited to analytics outputs. A restart loses watermarks and reservations. Before distributed use, qualify durable replay, cancellation, authority and revocation. Published GOLC generations, tenant identity and authorized exchange require upstream Registry and policy evidence. Local hashes alone grant no rights. |
 | Transport interchange | The core accepts typed samples. No live DDS source is shipped. Pin the v3 client and agent in a reproducible build, verify the type hash and clock domain, then exercise agent loss and recovery. Never feed an agent-adjusted epoch to the boot-time port. |
 | Native Zenoh | Resolve the 76-byte raw payload against the 52-byte contract upstream and demonstrate recovery after router loss. Repeat both strict probes and test clock drift and reboot. Keep the EKF2 limitation explicit. |

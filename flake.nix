@@ -217,11 +217,14 @@
             export MODEL_DIR
             generator="$PWD/tools/onnx_fixtures.py"
             (cd "$MODEL_DIR" && python3 -B "$generator")
-            cargo clippy --workspace --all-targets --locked --features ringil-perception/onnx-tests -- -D warnings
+            if [[ "''${1:-}" == --distribution ]]; then
+              exec cargo test --locked -p ringil-bridge --features onnx-tests --test distribution -- --nocapture
+            fi
+            cargo clippy --workspace --all-targets --locked --features ringil-bridge/onnx-tests -- -D warnings
             cargo clippy --workspace --all-targets --locked --features ringil-perception/jetson -- -D warnings
             cargo check --workspace --locked --features ringil-perception/jetson
             RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
-            cargo test --workspace --locked --features ringil-perception/onnx-tests
+            cargo test --workspace --locked --features ringil-bridge/onnx-tests
             cargo test --workspace --locked --example sih
             cargo build --workspace --locked --example sih --bin ringil-bridge
             if [[ "''${1:-}" == --coverage ]]; then

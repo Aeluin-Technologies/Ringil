@@ -10,9 +10,8 @@ use galadril_ontology::validation::{
 use galadril_ontology::{
     Declaration, FieldRef, QualifiedName, SymbolRef, TypeRef,
 };
-use serde::Serialize;
 
-pub(super) struct Facts<'a> {
+pub(crate) struct Facts<'a> {
     pub owner: &'a SymbolRef,
     pub fields: &'a [(&'static str, Scalar<'static>)],
 }
@@ -39,70 +38,31 @@ impl Bindings for Facts<'_> {
     }
 }
 
-/// The pinned API exposes the portable contract decoder. Only compiler-owned
-/// expressions from the embedded source enter it. No external wire data or
-/// archive permission is accepted here.
-#[derive(Serialize)]
-struct Projection<'a> {
-    owner: &'a SymbolRef,
-    predicates: Vec<Predicate<'a>>,
-}
-
-#[derive(Serialize)]
-struct Predicate<'a> {
-    name: &'a QualifiedName,
-    body: &'a Checked,
-}
-
-fn project_contract<'a>(
-    project: &'a Project,
-    owner: &'a SymbolRef,
-    names: impl IntoIterator<Item = &'a QualifiedName>,
-) -> Result<Contract> {
-    let mut predicates = Vec::new();
-    for name in names {
-        let body = project
-            .expressions()
-            .get(name)
-            .context("missing checked predicate")?;
-        predicates.push(Predicate { name, body });
-    }
-    predicates.sort_unstable_by_key(|predicate| predicate.name);
-    ensure!(!predicates.is_empty(), "missing required GOL predicate");
-    let bytes = serde_json::to_vec(&Projection { owner, predicates })?;
-    Ok(Contract::decode(&bytes, Limits::default())?)
-}
-
-pub(super) fn invariants(
+pub(crate) fn invariants(
     project: &Project,
     owner: &SymbolRef,
     derives: &[&str],
 ) -> Result<Contract> {
-    let mut names = Vec::new();
     let module = project
         .modules()
         .get(owner.key().ontology())
         .context("missing module")?;
     for (name, declaration) in module.declarations().iter() {
-        match declaration {
-            Declaration::Invariant(rule) if rule.subject == *owner => {
-                names.push(&rule.condition.expression.definition);
-            },
-            Declaration::Derive(rule) if rule.target.owner == *owner => {
-                ensure!(
-                    derives.contains(&name.as_str()),
-                    "unsupported derived field"
-                );
-            },
-            _ => {},
+        if let Declaration::Derive(rule) = declaration &&
+            rule.target.owner == *owner
+        {
+            ensure!(
+                derives.contains(&name.as_str()),
+                "unsupported derived field"
+            );
         }
     }
-    project_contract(project, owner, names)
+    Ok(Contract::local_invariants(project, owner)?)
 }
 
 /// Only a single Boolean derivation may interpret a false predicate as data.
 /// Owner invariants always propagate violations as rejections.
-pub(super) struct Condition(Contract);
+pub(crate) struct Condition(Contract);
 
 impl Condition {
     pub fn new(
@@ -110,7 +70,7 @@ impl Condition {
         owner: &SymbolRef,
         name: &QualifiedName,
     ) -> Result<Self> {
-        Ok(Self(project_contract(project, owner, [name])?))
+        Ok(Self(Contract::local_condition(project, owner, name)?))
     }
 
     pub fn evaluate(&self, facts: &Facts<'_>) -> Result<bool, Error> {

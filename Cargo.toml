@@ -21,9 +21,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ringil-core = { path = "crates/ringil-core" }
 ringil-dora = { path = "crates/ringil-dora" }
-galadril-ontology = { git = "https://github.com/Aeluin-Technologies/Galadril.git", rev = "f7a228e171809e00965dfffd974b85db341f2195", default-features = false, features = ["parser", "archive"] }
-galadril-telemetry = { git = "https://github.com/Aeluin-Technologies/Galadril.git", rev = "f7a228e171809e00965dfffd974b85db341f2195" }
-vision-orchestration = { git = "https://github.com/Aeluin-Technologies/Galadril.git", rev = "f7a228e171809e00965dfffd974b85db341f2195" }
+galadril-ontology = { git = "https://github.com/Aeluin-Technologies/Galadril.git", rev = "e43a364a781da3b6f3e4a3063779efbf4e2eaf94", default-features = false, features = ["parser"] }
+galadril-telemetry = { git = "https://github.com/Aeluin-Technologies/Galadril.git", rev = "e43a364a781da3b6f3e4a3063779efbf4e2eaf94" }
+vision-orchestration = { git = "https://github.com/Aeluin-Technologies/Galadril.git", rev = "e43a364a781da3b6f3e4a3063779efbf4e2eaf94" }
 opentelemetry = { version = "0.32", default-features = false, features = ["trace", "metrics"] }
 dora-node-api = { version = "=1.2.0", default-features = false, features = ["arrow-v59"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
