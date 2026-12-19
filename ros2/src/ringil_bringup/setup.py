@@ -2,7 +2,7 @@ from setuptools import find_packages, setup
 import os
 from glob import glob
 
-package_name = "ringil_bringup" 
+package_name = "ringil_bringup"
 
 setup(
     name=package_name,
@@ -18,8 +18,8 @@ setup(
     zip_safe=True,
     maintainer="Aeluin Technologies",
     maintainer_email="aeluin@gravitalia.com",
-    description="Launch Ringil (VSLAM, RTAB-Map, nvblox and EgoPlanner)",
-    license="AGPL3",
+    description="Isolated stereo odometry replay for Ringil",
+    license="AGPL-3.0-only",
     tests_require=["pytest"],
     entry_points={
         "console_scripts": [],

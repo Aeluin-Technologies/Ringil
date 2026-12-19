@@ -1,4 +1,0 @@
-/**:
-  ros__parameters:
-    uav_odometry_frequency: 30.0
-    base_frame: "base_link"
