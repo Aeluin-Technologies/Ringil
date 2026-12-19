@@ -20,7 +20,7 @@ const FRAMES: usize = 577;
 #[test]
 fn video_replay_keeps_tracks_and_validates_every_batch() -> Result<()> {
     let contract = ObstacleContract::load()?;
-    let mut pipeline = InstinctPipeline::new()
+    let mut pipeline = InstinctPipeline::new(std::env::var("MODEL_DIR")?)
         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
     ensure!(
         pipeline.embeddings().is_none(),

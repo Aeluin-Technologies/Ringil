@@ -1,9 +1,9 @@
-pub mod events;
+mod events;
 mod frame;
-pub mod models;
+mod models;
 mod obstacles;
-pub mod pipeline;
-pub mod tracking;
+mod pipeline;
+mod tracking;
 
 pub use events::{InstinctEvent, ObjectClass, OrientedBoundingBox};
 pub use frame::{CameraFrame, PixelOrder};

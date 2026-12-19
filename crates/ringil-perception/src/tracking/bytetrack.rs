@@ -164,7 +164,6 @@ pub enum TrackState {
     New,
     Tracked,
     Lost,
-    Removed,
 }
 
 /// Individual tracklet holding state and Kalman statistics.
@@ -177,7 +176,6 @@ pub struct STrack {
     pub state: TrackState,
     pub is_activated: bool,
     pub tracklet_len: usize,
-    pub start_frame: usize,
     pub frame_id: usize,
     mean: StateVector,
     covariance: CovarianceMatrix,
@@ -194,7 +192,6 @@ impl STrack {
             state: TrackState::New,
             is_activated: false,
             tracklet_len: 0,
-            start_frame: 0,
             frame_id: 0,
             mean: StateVector::zeros(),
             covariance: CovarianceMatrix::identity(),
@@ -265,7 +262,6 @@ impl STrack {
         self.state = TrackState::Tracked;
         self.is_activated = true;
         self.frame_id = frame_id;
-        self.start_frame = frame_id;
         self.tracklet_len = 0;
     }
 
