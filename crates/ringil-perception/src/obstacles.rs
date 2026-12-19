@@ -1,14 +1,21 @@
 //! Arrow output adapter for the validated, non-identifying obstacle stream.
 
-use crate::InstinctEvent;
+use std::sync::{Arc, LazyLock};
+
 use dora_node_api::arrow_v59::array::{
     Array, Float32Array, StructArray, UInt8Array, UInt64Array,
 };
 use dora_node_api::arrow_v59::datatypes::{DataType, Field, Fields};
 use ringil_core::{Obstacle, ObstacleContract};
-use std::sync::{Arc, LazyLock};
+
+use crate::InstinctEvent;
 
 /// Only a complete, validated observation batch can leave the tracker.
+/// Non-obstacle events are ignored. An empty selection yields None.
+///
+/// # Errors
+/// Rejects oversized batches, duplicate tracks, rotated boxes, failed
+/// GOL facts and invalid Arrow layouts before returning any rows.
 pub fn encode_obstacles_to_arrow(
     contract: &ObstacleContract,
     events: &[InstinctEvent],

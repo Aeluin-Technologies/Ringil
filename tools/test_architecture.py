@@ -74,3 +74,42 @@ class RuntimeBoundary(unittest.TestCase):
                 deps = member.get(section, {})
                 for key in deps.keys() & names:
                     self.assertTrue(deps[key]["workspace"])
+
+    def test_rust_policy_covers_public_contracts_and_runtime_hazards(self):
+        policy = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["lints"]
+        required = {
+            "rust": """missing_docs unsafe_code unsafe_op_in_unsafe_fn unused_must_use
+                unexpected_cfgs unfulfilled_lint_expectations""",
+            "rustdoc": "broken_intra_doc_links bare_urls",
+            "clippy": """allow_attributes allow_attributes_without_reason as_ptr_cast_mut
+                await_holding_invalid_type await_holding_lock await_holding_refcell_ref
+                bool_to_int_with_if borrow_as_ptr case_sensitive_file_extension_comparisons
+                cast_possible_truncation cast_possible_wrap cast_ptr_alignment cast_sign_loss
+                cast_slice_different_sizes checked_conversions clone_on_copy clone_on_ref_ptr
+                cloned_instead_of_copied dbg_macro disallowed_methods disallowed_types
+                expect_used expl_impl_clone_on_copy fn_to_numeric_cast_any implicit_clone
+                indexing_slicing inefficient_to_string invalid_upcast_comparisons large_enum_variant
+                large_stack_arrays large_stack_frames let_underscore_must_use lossy_float_literal
+                mem_forget missing_errors_doc missing_panics_doc missing_safety_doc
+                mixed_read_write_in_expression mutex_atomic needless_pass_by_value panic
+                ptr_as_ptr rc_buffer rc_mutex redundant_clone redundant_iter_cloned
+                rest_pat_in_fully_bound_structs string_slice todo transmute_ptr_to_ptr
+                transmute_ptr_to_ref undocumented_unsafe_blocks unimplemented unwrap_in_result unwrap_used""",
+        }
+        self.assertEqual(policy["clippy"]["all"], {"level": "deny", "priority": -1})
+        self.assertEqual(policy["rust"]["unsafe_code"], "forbid")
+        for tool, rules in required.items():
+            missing = {rule for rule in rules.split()
+                       if policy[tool].get(rule) not in ("deny", "forbid")}
+            self.assertEqual(missing, set(), tool)
+        config = tomllib.loads(Path("clippy.toml").read_text())
+        methods = {row["path"] for row in config["disallowed-methods"] if row["reason"]}
+        self.assertLessEqual({"std::thread::sleep", "std::sync::mpsc::channel",
+                              "tokio::sync::mpsc::Receiver::blocking_recv",
+                              "tokio::sync::mpsc::Sender::blocking_send",
+                              "tokio::sync::mpsc::unbounded_channel", "std::env::set_var",
+                              "std::env::remove_var", "std::os::unix::process::CommandExt::pre_exec"},
+                             methods)
+        types = {row["path"] for row in config["disallowed-types"] if row["reason"]}
+        self.assertLessEqual({"std::sync::mpsc::Sender", "tokio::sync::mpsc::UnboundedSender",
+                              "tokio::sync::mpsc::UnboundedReceiver"}, types)

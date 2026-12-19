@@ -8,9 +8,8 @@ mod obstacle;
 pub use application::{ImuContract, Pipeline, ThermalContract};
 pub use domain::{
     Continuity, Event, ImuEvent, ImuSample, ImuStamp, ImuVector, Reading,
-    State,
+    SampleError, State,
 };
-
 pub use gol::ObstacleContract;
 pub use obstacle::{ObjectClass, Obstacle};
 

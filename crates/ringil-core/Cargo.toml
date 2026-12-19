@@ -9,6 +9,8 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+num-traits.workspace = true
+thiserror = "2"
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

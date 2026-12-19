@@ -12,7 +12,6 @@ use eyre::{ContextCompat, Result};
 use image::{DynamicImage, Rgba32FImage};
 use ort::inputs;
 use ort::session::Session;
-
 use ort::value::Value;
 use types::{ARCFACE_DST, Face};
 use utils::{fast_resize, image_to_tensor_rgb, image_to_tensor_rgba32f};
@@ -61,15 +60,15 @@ impl BuffaloExtractor {
         let best_face = faces
             .into_iter()
             .min_by(|a, b| {
-                let dist_a = ((((a.bbox.0 + a.bbox.2) / 2.0) * scale_x)
-                    - track_cx)
-                    .powi(2)
-                    + ((((a.bbox.1 + a.bbox.3) / 2.0) * scale_y) - track_cy)
+                let dist_a = ((((a.bbox.0 + a.bbox.2) / 2.0) * scale_x) -
+                    track_cx)
+                    .powi(2) +
+                    ((((a.bbox.1 + a.bbox.3) / 2.0) * scale_y) - track_cy)
                         .powi(2);
-                let dist_b = ((((b.bbox.0 + b.bbox.2) / 2.0) * scale_x)
-                    - track_cx)
-                    .powi(2)
-                    + ((((b.bbox.1 + b.bbox.3) / 2.0) * scale_y) - track_cy)
+                let dist_b = ((((b.bbox.0 + b.bbox.2) / 2.0) * scale_x) -
+                    track_cx)
+                    .powi(2) +
+                    ((((b.bbox.1 + b.bbox.3) / 2.0) * scale_y) - track_cy)
                         .powi(2);
                 dist_a.total_cmp(&dist_b)
             })
@@ -108,9 +107,9 @@ impl BuffaloExtractor {
             let (bs, boxes) = boxes.try_extract_tensor::<f32>()?;
             let (ps, points) = points.try_extract_tensor::<f32>()?;
             eyre::ensure!(
-                **ss == [limit, 1]
-                    && **bs == [limit, 4]
-                    && **ps == [limit, 10],
+                **ss == [limit, 1] &&
+                    **bs == [limit, 4] &&
+                    **ps == [limit, 10],
                 "invalid detector shape"
             );
             for (index, ((&score, bbox), kps)) in scores

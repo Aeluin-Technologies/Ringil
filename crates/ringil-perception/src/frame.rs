@@ -5,12 +5,16 @@ use image::RgbImage;
 
 pub(crate) const MAX_AXIS: usize = 8192;
 
+/// Byte sequence within each packed eight-bit pixel.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PixelOrder {
+    /// Red precedes green and blue.
     Rgb,
+    /// Blue precedes green and red.
     Bgr,
 }
 
+/// Read-only three-channel image retaining the producer's row stride.
 #[derive(Clone, Copy)]
 pub struct CameraFrame<'a> {
     pub(crate) width: usize,
@@ -21,6 +25,11 @@ pub struct CameraFrame<'a> {
 }
 
 impl<'a> CameraFrame<'a> {
+    /// Borrow exactly one image including the padding at the end of each row.
+    ///
+    /// # Errors
+    /// Rejects axes outside 1 through 8192, undersized strides, byte-count
+    /// mismatches and payloads exceeding 32 MiB.
     pub fn new(
         width: u32,
         height: u32,
@@ -32,11 +41,11 @@ impl<'a> CameraFrame<'a> {
         let height = usize::try_from(height)?;
         let step = usize::try_from(step)?;
         ensure!(
-            (1..=MAX_AXIS).contains(&width)
-                && (1..=MAX_AXIS).contains(&height)
-                && step >= width * 3
-                && bytes.len() <= 32 * 1024 * 1024
-                && step.checked_mul(height) == Some(bytes.len()),
+            (1..=MAX_AXIS).contains(&width) &&
+                (1..=MAX_AXIS).contains(&height) &&
+                step >= width * 3 &&
+                bytes.len() <= 32 * 1024 * 1024 &&
+                step.checked_mul(height) == Some(bytes.len()),
             "invalid camera dimensions, stride or byte count"
         );
         Ok(Self {
@@ -48,6 +57,10 @@ impl<'a> CameraFrame<'a> {
         })
     }
 
+    /// Borrow a tightly packed RGB image without copying.
+    ///
+    /// # Errors
+    /// Rejects stride overflow or dimensions outside [`Self::new`] limits.
     pub fn rgb(image: &'a RgbImage) -> Result<Self> {
         let step = image
             .width()
@@ -62,7 +75,8 @@ impl<'a> CameraFrame<'a> {
         )
     }
 
-    /// The original payload includes padding and retains the camera channel order.
+    /// The original payload includes padding and retains the camera channel
+    /// order.
     pub fn as_bytes(&self) -> &'a [u8] {
         self.bytes
     }

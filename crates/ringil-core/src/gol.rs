@@ -4,28 +4,29 @@ mod contract;
 mod imu;
 mod perception;
 mod thermal;
+use anyhow::{Context, Result, bail, ensure};
+use contract::{Condition, Facts, invariants};
+use galadril_ontology::checked::{BinaryOp, Literal, Value};
+use galadril_ontology::semantic::{
+    Environment, Project, ValidationState, analyze_project,
+};
+use galadril_ontology::syntax::parse_source;
+use galadril_ontology::{
+    Declaration, ExternalTypeRegistry, Primitive, SymbolRef, TypeRef,
+};
 pub(crate) use imu::{IMU_SOURCE, ImuRules};
 pub use perception::ObstacleContract;
 pub(crate) use thermal::{THERMAL_SOURCE, ThermalRules};
-
-use anyhow::{Context, Result, bail, ensure};
-use contract::{Condition, Facts, invariants};
-use galadril_ontology::{
-    Declaration, ExternalTypeRegistry, Primitive, SymbolRef, TypeRef,
-    checked::{BinaryOp, Literal, Value},
-    semantic::{Environment, Project, ValidationState, analyze_project},
-    syntax::parse_source,
-};
 
 fn checked(filename: &str, source: &str) -> Result<Project> {
     let tree = parse_source(filename, source)?;
     let registry = ExternalTypeRegistry::default();
     let project = analyze_project(&[tree], &Environment::new(&registry))?;
     ensure!(
-        project.validation() == ValidationState::Local
-            && project.effects().is_empty()
-            && project.labels().is_empty()
-            && project.security().values().all(|s| s.label.is_none()),
+        project.validation() == ValidationState::Local &&
+            project.effects().is_empty() &&
+            project.labels().is_empty() &&
+            project.security().values().all(|s| s.label.is_none()),
         "nonlocal GOL contract"
     );
     Ok(project)

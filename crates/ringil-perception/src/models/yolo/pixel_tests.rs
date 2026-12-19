@@ -1,15 +1,26 @@
 //! Keep the previous image-library transform as an independent pixel oracle.
 
-use super::*;
-use crate::{CameraFrame, PixelOrder};
-use image::{RgbImage, imageops::FilterType};
 use std::time::Instant;
 
-fn reference(rgb: &RgbImage, side: u32) -> Vec<f32> {
+use image::RgbImage;
+use image::imageops::FilterType;
+
+use super::*;
+use crate::{CameraFrame, PixelOrder};
+
+fn reference(rgb: &RgbImage, side: u32) -> Result<Vec<f32>> {
     let (w, h) = rgb.dimensions();
     let scale = side as f32 / w.max(h) as f32;
-    let width = ((w as f32 * scale).round() as u32).clamp(1, side);
-    let height = ((h as f32 * scale).round() as u32).clamp(1, side);
+    let width = (w as f32 * scale)
+        .round()
+        .to_u32()
+        .context("invalid width")?
+        .clamp(1, side);
+    let height = (h as f32 * scale)
+        .round()
+        .to_u32()
+        .context("invalid height")?
+        .clamp(1, side);
     let resized =
         image::imageops::resize(rgb, width, height, FilterType::Triangle);
     let mut padded = RgbImage::from_pixel(side, side, image::Rgb([114; 3]));
@@ -19,10 +30,10 @@ fn reference(rgb: &RgbImage, side: u32) -> Vec<f32> {
         i64::from((side - width) / 2),
         i64::from((side - height) / 2),
     );
-    (0..3)
+    Ok((0..3)
         .flat_map(|channel| padded.as_raw().iter().skip(channel).step_by(3))
         .map(|&v| f32::from(v) / 255.0)
-        .collect()
+        .collect())
 }
 
 fn pattern(w: u32, h: u32) -> RgbImage {
@@ -55,7 +66,7 @@ fn pixel_projection_matches_triangle_across_shape_and_stride_changes()
             (8192, 1),
         ] {
             let rgb = pattern(w, h);
-            let expected = reference(&rgb, side);
+            let expected = reference(&rgb, side)?;
             input.prepare(CameraFrame::rgb(&rgb)?)?;
             assert_eq!(input.planes, expected, "RGB {w}×{h} to {side}");
             let mut padded = Vec::new();
@@ -81,7 +92,7 @@ fn hd_projection_keeps_scratch_and_matches_the_full_image() -> Result<()> {
     let frame = CameraFrame::rgb(&rgb)?;
     let mut input = ModelInput::new(640);
     let start = Instant::now();
-    let expected = reference(&rgb, 640);
+    let expected = reference(&rgb, 640)?;
     let reference_elapsed = start.elapsed();
     input.prepare(frame)?;
     let pointers = input.buffers();

@@ -1,4 +1,5 @@
-//! Dora outputs identify their checked local rules independently of input metadata.
+//! Dora outputs identify their checked local rules independently of input
+//! metadata.
 
 pub mod telemetry;
 
@@ -14,10 +15,14 @@ pub struct Provenance {
 }
 
 impl Provenance {
+    /// Cache the owner encoding and lowercase SHA-256 for this worker.
+    ///
+    /// # Errors
+    /// Fails on malformed digest text or an unserializable symbol.
     pub fn new(owner: &SymbolRef, digest: &str) -> Result<Self> {
         ensure!(
-            digest.len() == 64
-                && digest
+            digest.len() == 64 &&
+                digest
                     .bytes()
                     .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
             "invalid GOL source digest"
@@ -28,7 +33,8 @@ impl Provenance {
         })
     }
 
-    /// Build a fresh envelope so an upstream node cannot substitute provenance.
+    /// Build a fresh envelope so an upstream node cannot substitute
+    /// provenance.
     pub fn metadata(&self, span: &tracing::Span) -> MetadataParameters {
         let mut metadata = MetadataParameters::default();
         metadata
@@ -44,9 +50,10 @@ impl Provenance {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use dora_node_api::get_string_param;
     use galadril_ontology::{ModuleVersion, Version};
+
+    use super::*;
 
     #[test]
     fn only_the_compiled_contract_and_current_span_own_output_metadata()

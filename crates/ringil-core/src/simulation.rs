@@ -1,35 +1,55 @@
 //! Unpaced replay with preallocated, bounded latency samples.
 
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, ensure};
+
 use crate::{
     Continuity, ImuSample, ImuStamp, ImuVector, Pipeline, Reading, State,
 };
-use anyhow::{Context, Result, ensure};
-use std::time::{Duration, Instant};
 
+/// Thermal replay timings measured without transport or pacing.
 #[derive(Debug)]
 pub struct Report {
+    /// Counts in cold, nominal and hot order.
     pub counts: [u64; 3],
+    /// Elapsed loop time excluding setup and percentile sorting.
     pub elapsed: Duration,
+    /// Median synchronous call duration.
     pub p50: Duration,
+    /// Nearest-rank 95th percentile of synchronous calls.
     pub p95: Duration,
+    /// Nearest-rank 99th percentile of synchronous calls.
     pub p99: Duration,
 }
 
+/// Per-stream call durations including timer overhead.
 #[derive(Debug)]
 pub struct Latency {
+    /// Median synchronous call duration.
     pub p50: Duration,
+    /// Nearest-rank 95th percentile of synchronous calls.
     pub p95: Duration,
+    /// Nearest-rank 99th percentile of synchronous calls.
     pub p99: Duration,
 }
 
+/// Observed counts and timings from a single two-worker replay.
 #[derive(Debug)]
 pub struct CombinedReport {
+    /// Elapsed loop time excluding setup and percentile sorting.
     pub elapsed: Duration,
+    /// Latency of the thermal worker alone.
     pub thermal: Latency,
+    /// Latency of the inertial worker alone.
     pub imu: Latency,
+    /// Accepted counts in cold, nominal and hot order.
     pub thermal_states: [u64; 3],
+    /// Samples establishing the initial IMU timestamp.
     pub imu_first: u64,
+    /// Intervals below the GOL gap threshold.
     pub imu_continuous: u64,
+    /// Observed gaps, excluding the terminal outage with no successor.
     pub imu_gaps: u64,
 }
 
@@ -55,7 +75,7 @@ fn thermal_sample(index: u64, timestamp: u64) -> Result<Reading> {
         2 => 25.0,
         _ => 61.0,
     };
-    Reading::new(timestamp, celsius, Duration::ZERO)
+    Ok(Reading::new(timestamp, celsius, Duration::ZERO)?)
 }
 
 fn classify(
@@ -76,6 +96,11 @@ fn classify(
     Ok(())
 }
 
+/// Replay a repeating three-temperature sequence with zero queue age.
+///
+/// # Errors
+/// Rejects sample counts outside 1 through 1,000,000 and propagates
+/// admission, classification or timing failures.
 pub fn measure(samples: usize) -> Result<Report> {
     ensure!((1..=1_000_000).contains(&samples), "invalid replay size");
     let mut pipeline = Pipeline::new(Pipeline::BUDGET);
@@ -123,6 +148,10 @@ fn inertial_sample(boot_us: u64) -> Result<ImuSample> {
 
 /// The last four IMU packets of every second are lost. The thermal sensor
 /// keeps running at 20 Hz, including the final tick of each outage.
+///
+/// # Errors
+/// Rejects durations outside 1 through 3,600 seconds and propagates
+/// admission, sample processing or timing failures.
 pub fn measure_combined(seconds: usize) -> Result<CombinedReport> {
     ensure!((1..=3600).contains(&seconds), "invalid replay duration");
     let mut pipeline = Pipeline::new(Pipeline::COMBINED_BUDGET);

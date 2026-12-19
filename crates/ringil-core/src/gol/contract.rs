@@ -1,11 +1,14 @@
-//! Bind the compiler's checked local predicates to Galadril's scalar evaluator.
+//! Bind the compiler's checked local predicates to Galadril's scalar
+//! evaluator.
 
 use anyhow::{Context, Result, ensure};
+use galadril_ontology::checked::Checked;
+use galadril_ontology::semantic::Project;
+use galadril_ontology::validation::{
+    Bindings, Contract, Error, Limits, Scalar,
+};
 use galadril_ontology::{
     Declaration, FieldRef, QualifiedName, SymbolRef, TypeRef,
-    checked::Checked,
-    semantic::Project,
-    validation::{Bindings, Contract, Error, Limits, Scalar},
 };
 use serde::Serialize;
 

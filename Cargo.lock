@@ -4704,9 +4704,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "galadril-ontology",
+ "num-traits",
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "thiserror 2.0.21",
  "tracing",
  "vision-orchestration",
 ]
@@ -4740,6 +4742,7 @@ dependencies = [
  "image",
  "nalgebra",
  "ndarray",
+ "num-traits",
  "opentelemetry",
  "ort",
  "ringil-core",

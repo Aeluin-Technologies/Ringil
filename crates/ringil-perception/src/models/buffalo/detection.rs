@@ -11,11 +11,11 @@ pub fn decode(
         eyre::bail!("invalid bounding box")
     };
     eyre::ensure!(
-        matches!(stride, 8 | 16 | 32)
-            && index < 2 * (640 / stride).pow(2)
-            && (0.0..=1.0).contains(&score)
-            && points.len() == 10
-            && points
+        matches!(stride, 8 | 16 | 32) &&
+            index < 2 * (640 / stride).pow(2) &&
+            (0.0..=1.0).contains(&score) &&
+            points.len() == 10 &&
+            points
                 .iter()
                 .chain(distances)
                 .all(|value| (value * stride as f32).is_finite()),

@@ -1,7 +1,11 @@
+//! Verify admission, rejection and replay fences with independent sensor
+//! clocks.
+
+use std::time::Duration;
+
 use ringil_core::{
     Continuity, ImuSample, ImuStamp, ImuVector, Pipeline, Reading, State,
 };
-use std::time::Duration;
 use vision_orchestration::model::ResourceVector;
 
 #[test]
@@ -39,10 +43,22 @@ fn gol_classifies_boundaries_and_fences_replay() -> anyhow::Result<()> {
 
 #[test]
 fn invalid_measurements_cannot_enter_the_pipeline() {
+    use ringil_core::SampleError;
     for value in [f64::NAN, f64::INFINITY, -274.0, 1e30] {
-        assert!(Reading::new(1, value, Duration::ZERO).is_err());
+        assert_eq!(
+            Reading::new(1, value, Duration::ZERO),
+            Err(SampleError::Temperature)
+        );
     }
-    assert!(Reading::new(0, 1.0, Duration::ZERO).is_err());
+    assert_eq!(
+        Reading::new(0, 1.0, Duration::ZERO),
+        Err(SampleError::SourceTime)
+    );
+    assert_eq!(
+        Reading::new(1, 1.0, Duration::MAX),
+        Err(SampleError::QueueAge)
+    );
+    assert_eq!(ImuStamp::new(0), Err(SampleError::BootTime));
 }
 
 #[test]

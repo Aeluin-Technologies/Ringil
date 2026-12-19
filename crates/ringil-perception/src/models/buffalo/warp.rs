@@ -2,9 +2,9 @@ use image::Rgba32FImage;
 use nalgebra::{
     ArrayStorage, Matrix1x2, Matrix2, Matrix2x1, Matrix3, Matrix3x1,
 };
+use num_traits::ToPrimitive;
 
-// Maps points from source to destination using the calculated transformation
-// matrix.
+/// Sample the source by inverse projection, preserving unmapped pixels.
 pub fn warp_into(
     input: &Rgba32FImage,
     matrix: Matrix3<f32>,
@@ -16,10 +16,9 @@ pub fn warp_into(
 
     for (x, y, pixel) in output.enumerate_pixels_mut() {
         let point = inverse * Matrix3x1::new(x as f32, y as f32, 1.0);
-        if point.x >= 0.0
-            && point.y >= 0.0
-            && let Some(source) =
-                input.get_pixel_checked(point.x as u32, point.y as u32)
+        if let Some(sx) = point.x.floor().to_u32() &&
+            let Some(sy) = point.y.floor().to_u32() &&
+            let Some(source) = input.get_pixel_checked(sx, sy)
         {
             *pixel = *source;
         }
@@ -27,16 +26,14 @@ pub fn warp_into(
     Ok(())
 }
 
-// Computes the optimal affine transformation (rotation, scaling, translation)
-// between two point sets.
+/// Fit a similarity transform from corresponding landmark pairs.
 pub fn umeyama<const R: usize>(
     src: &[(f32, f32); R],
     dst: &[(f32, f32); R],
 ) -> eyre::Result<Matrix3<f32>> {
     eyre::ensure!(
-        R > 0
-            && src
-                .iter()
+        R > 0 &&
+            src.iter()
                 .chain(dst)
                 .all(|(x, y)| x.is_finite() && y.is_finite()),
         "invalid landmarks"

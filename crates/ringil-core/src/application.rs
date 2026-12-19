@@ -2,17 +2,16 @@
 
 use std::num::NonZeroUsize;
 
-use crate::{
-    Event, ImuEvent, ImuSample, Reading,
-    gol::{IMU_SOURCE, ImuRules, THERMAL_SOURCE, ThermalRules},
-};
 use anyhow::{Context, Result, ensure};
 use galadril_ontology::SymbolRef;
 use sha2::{Digest, Sha256};
-use vision_orchestration::{
-    model::{Affinity, Requirements, ResourceVector, WorkerId},
-    supervisor::Supervisor,
+use vision_orchestration::model::{
+    Affinity, Requirements, ResourceVector, WorkerId,
 };
+use vision_orchestration::supervisor::Supervisor;
+
+use crate::gol::{IMU_SOURCE, ImuRules, THERMAL_SOURCE, ThermalRules};
+use crate::{Event, ImuEvent, ImuSample, Reading};
 
 /// An admitted stream owns its replay fence until the whole runtime stops.
 /// No external caller can replace a worker or present a foreign ticket.
@@ -22,15 +21,23 @@ pub struct Pipeline {
     imu: Option<Stream<ImuRules>>,
 }
 
+/// Borrowed publication identities for one admitted thermal worker.
 pub struct ThermalContract<'a> {
+    /// Owner of the thermal classification predicates.
     pub observation: &'a SymbolRef,
+    /// Owner of the receiver queue deadline.
     pub constraint: &'a SymbolRef,
+    /// Lowercase SHA-256 of the exact source compiled at admission.
     pub source_hash: &'a str,
 }
 
+/// Both IMU owners share one source revision and one replay fence.
 pub struct ImuContract<'a> {
+    /// Owner of the sample gap predicate.
     pub interval: &'a SymbolRef,
+    /// Owner of the vector invariants and clipping predicate.
     pub sample: &'a SymbolRef,
+    /// Lowercase SHA-256 of the exact source compiled at admission.
     pub source_hash: &'a str,
 }
 
@@ -99,11 +106,14 @@ impl<R> Stream<R> {
 }
 
 impl Pipeline {
+    /// Logical CPU and memory reservation for a single stream.
     pub const BUDGET: ResourceVector =
         ResourceVector::new(250, 64 << 20, 0, 0);
+    /// Capacity for both workers in one process, excluding transport costs.
     pub const COMBINED_BUDGET: ResourceVector =
         ResourceVector::new(500, 128 << 20, 0, 0);
 
+    /// Create an empty supervisor. Capacity checks occur at stream admission.
     pub fn new(capacity: ResourceVector) -> Self {
         let workers = NonZeroUsize::MIN.saturating_add(1);
         Self {
@@ -113,6 +123,11 @@ impl Pipeline {
         }
     }
 
+    /// Reserve the thermal worker and compile its embedded rules once.
+    ///
+    /// # Errors
+    /// Rejects duplicate admission, insufficient resources, invalid GOL or
+    /// a failed supervisor transition.
     pub fn admit_thermal(&mut self) -> Result<ThermalContract<'_>> {
         self.load_thermal(THERMAL_SOURCE)
     }
@@ -132,6 +147,11 @@ impl Pipeline {
         })
     }
 
+    /// Reserve one inertial worker for a single vehicle boot epoch.
+    ///
+    /// # Errors
+    /// Rejects a second admission, insufficient resources, invalid sample
+    /// or interval contracts and failed supervisor transitions.
     pub fn admit_imu(&mut self) -> Result<ImuContract<'_>> {
         ensure!(self.imu.is_none(), "IMU stream already admitted");
         let stream = self.imu.insert(Stream::admit(
@@ -147,6 +167,11 @@ impl Pipeline {
         })
     }
 
+    /// Classify a reading and advance source time only after acceptance.
+    ///
+    /// # Errors
+    /// Fails for an absent worker, replay, expired input, rule failure or
+    /// an invalid supervisor ticket.
     pub fn process_thermal(&mut self, reading: Reading) -> Result<Event> {
         let stream = self
             .thermal
@@ -165,6 +190,10 @@ impl Pipeline {
     }
 
     /// Settle both contracts together so a rejected vector cannot hide a gap.
+    ///
+    /// # Errors
+    /// Rejects missing admission, stale boot times, invalid vectors, failed
+    /// predicates and invalid supervisor tickets.
     pub fn process_imu(&mut self, sample: ImuSample) -> Result<ImuEvent> {
         let stream = self.imu.as_mut().context("IMU stream unavailable")?;
         stream.evaluate(

@@ -3,16 +3,19 @@
 use anyhow::Result;
 use dora_node_api::{MetadataParameters, OPEN_TELEMETRY_CONTEXT, Parameter};
 use galadril_telemetry::{ConfigureTelemetry, TelemetryConfig};
-use opentelemetry::{
-    Context, global,
-    metrics::{Counter, Meter},
-    propagation::Extractor,
-    trace::TraceContextExt,
-};
-use tracing::{Span, span::EnteredSpan};
+use opentelemetry::metrics::{Counter, Meter};
+use opentelemetry::propagation::Extractor;
+use opentelemetry::trace::TraceContextExt;
+use opentelemetry::{Context, global};
+use tracing::Span;
+use tracing::span::EnteredSpan;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 /// Keep Tokio alive until all Galadril providers finish draining their queues.
+///
+/// # Errors
+/// Propagates runtime, subscriber, workload and exporter failures.
+/// A shutdown error takes precedence over a workload failure.
 pub fn with_telemetry(
     name: &'static str,
     work: impl FnOnce(&tokio::runtime::Runtime) -> Result<()>,
@@ -56,9 +59,9 @@ impl<'a> Parent<'a> {
             .split(';')
             .filter_map(|s| s.strip_prefix("traceparent:"));
         let header = fields.next()?;
-        (header.len() == 55
-            && header.starts_with("00-")
-            && fields.next().is_none())
+        (header.len() == 55 &&
+            header.starts_with("00-") &&
+            fields.next().is_none())
         .then_some(Self(header))
     }
 }
@@ -91,6 +94,8 @@ pub struct DoraTrace {
 }
 
 impl DoraTrace {
+    /// Register invalid-parent counts only when the OTLP exporter is
+    /// configured.
     pub fn new(meter: &Meter) -> Self {
         Self {
             invalid: std::env::var_os("OTEL_EXPORTER_OTLP_ENDPOINT")
@@ -98,7 +103,8 @@ impl DoraTrace {
         }
     }
 
-    /// Keep a bad carrier from dropping a valid measurement or leaking into the next span.
+    /// Keep a bad carrier from dropping a valid measurement or leaking into
+    /// the next span.
     pub fn enter(
         &self,
         input: &MetadataParameters,
@@ -110,8 +116,8 @@ impl DoraTrace {
         let span = create();
         if let Some(value) = input.get(OPEN_TELEMETRY_CONTEXT) {
             if let Some(parent) = remote_parent(value) {
-                if !span.is_disabled()
-                    && let Err(error) = span.set_parent(parent)
+                if !span.is_disabled() &&
+                    let Err(error) = span.set_parent(parent)
                 {
                     tracing::warn!(%error, "cannot attach Dora trace parent");
                 }
@@ -122,7 +128,8 @@ impl DoraTrace {
         span.entered()
     }
 
-    /// Dora frames W3C fields as key:value; pairs. Omit baggage and vendor state.
+    /// Dora frames W3C fields as key:value; pairs. Omit baggage and vendor
+    /// state.
     pub fn inject(span: &Span, output: &mut MetadataParameters) {
         if span.is_disabled() {
             return;
@@ -147,8 +154,9 @@ impl DoraTrace {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use opentelemetry::propagation::Extractor;
+
+    use super::*;
 
     #[test]
     fn only_a_single_bounded_parent_can_cross_the_boundary()

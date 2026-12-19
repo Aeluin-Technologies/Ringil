@@ -7,6 +7,7 @@ license-file.workspace = true
 repository.workspace = true
 
 [dependencies]
+num-traits.workspace = true
 eyre = "0.6"
 flume = "0.12"
 serde.workspace = true

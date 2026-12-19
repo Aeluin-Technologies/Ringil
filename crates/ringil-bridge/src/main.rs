@@ -1,9 +1,10 @@
+//! Select the offline replay or bind receive-only adapters to the Dora loop.
+
 use anyhow::{Context as _, Result};
-use dora_ros2_bridge::{
-    transport::zenoh::compatibility::TypeDescriptionResolver,
-    transport::zenoh::{Context, ContextOptions},
-};
-use ringil_bridge::{dora, ros::TemperatureTopic};
+use dora_ros2_bridge::transport::zenoh::compatibility::TypeDescriptionResolver;
+use dora_ros2_bridge::transport::zenoh::{Context, ContextOptions};
+use ringil_bridge::dora;
+use ringil_bridge::ros::TemperatureTopic;
 use ringil_dora::telemetry::with_telemetry;
 
 fn main() -> Result<()> {

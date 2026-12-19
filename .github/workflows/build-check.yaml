@@ -22,10 +22,10 @@ jobs:
         with:
           github_access_token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Check flakes
+      - name: Check flake, Rust policy inheritance and formatting
         run: nix flake check --accept-flake-config
 
-      - name: Check workspace, policies and strict coverage scores
+      - name: Check Clippy on all targets, Rustdoc, tests, coverage and CRAP
         run: nix run .#test --accept-flake-config -- --coverage
 
       - name: Preserve coverage evidence

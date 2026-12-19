@@ -1,13 +1,12 @@
 //! Bind measured temperatures and local queue delays to the thermal contract.
 
+use anyhow::{Result, bail, ensure};
+use galadril_ontology::checked::BinaryOp;
+use galadril_ontology::validation::{Contract, Limits, Scalar};
+use galadril_ontology::{ModuleVersion, Version};
+
 use super::{Condition, Facts, checked, invariants, threshold};
 use crate::{Reading, State};
-use anyhow::{Result, bail, ensure};
-use galadril_ontology::{
-    ModuleVersion, Version,
-    checked::BinaryOp,
-    validation::{Contract, Limits, Scalar},
-};
 
 pub(crate) const THERMAL_SOURCE: &str =
     include_str!("../../ontology/telemetry.gol");
@@ -20,7 +19,8 @@ pub(crate) struct ThermalRules {
 }
 
 impl ThermalRules {
-    /// Pin the supported outputs and reject overlapping classifications at admission.
+    /// Pin the supported outputs and reject overlapping classifications at
+    /// admission.
     pub fn compile(source: &str) -> Result<Self> {
         let project = checked("telemetry.gol", source)?;
         let module = ModuleVersion::new(
@@ -104,10 +104,12 @@ impl ThermalRules {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::time::Duration;
+
     use anyhow::Context;
     use galadril_ontology::validation::Error;
-    use std::time::Duration;
+
+    use super::*;
 
     #[test]
     fn thresholds_come_from_checked_gol() -> Result<()> {

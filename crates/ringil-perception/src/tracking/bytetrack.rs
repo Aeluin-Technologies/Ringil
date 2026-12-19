@@ -1,8 +1,8 @@
 //! Bounded ByteTrack association for a single camera stream.
 
-use crate::MAX_DETECTIONS;
-
 use nalgebra::{SMatrix, SVector};
+
+use crate::MAX_DETECTIONS;
 
 pub type StateVector = SVector<f32, 8>; // [x, y, a, h, vx, vy, va, vh]
 pub type MeasurementVector = SVector<f32, 4>; // [x, y, a, h]
@@ -93,10 +93,11 @@ impl KalmanFilter {
             CovarianceMatrix::from_diagonal(&noise.component_mul(&noise));
         let mean = self.motion_mat * mean;
         let mut covariance =
-            self.motion_mat * covariance * self.motion_mat.transpose()
-                + motion_cov;
+            self.motion_mat * covariance * self.motion_mat.transpose() +
+                motion_cov;
 
-        // Enforce numerical symmetry to prevent float32 drift over long sequences.
+        // Enforce numerical symmetry to prevent float32 drift over long
+        // sequences.
         covariance = (covariance + covariance.transpose()) * 0.5;
 
         (mean, covariance)
@@ -131,10 +132,11 @@ impl KalmanFilter {
         let innovation = measurement - projected_mean;
 
         let new_mean = mean + kalman_gain * innovation;
-        let mut new_covariance = covariance
-            - kalman_gain * innovation_cov * kalman_gain.transpose();
+        let mut new_covariance = covariance -
+            kalman_gain * innovation_cov * kalman_gain.transpose();
 
-        // Enforce numerical symmetry to prevent float32 drift over long sequences.
+        // Enforce numerical symmetry to prevent float32 drift over long
+        // sequences.
         new_covariance = (new_covariance + new_covariance.transpose()) * 0.5;
 
         (new_mean, new_covariance)
@@ -328,7 +330,8 @@ impl ByteTrack {
         self.evicted
     }
 
-    /// Reject unrepresentable frames before modifying track state or identifiers.
+    /// Reject unrepresentable frames before modifying track state or
+    /// identifiers.
     pub fn update(
         &mut self,
         detections: &[([f32; 4], f32, i64)],
@@ -368,10 +371,10 @@ impl ByteTrack {
         self.det_low_cache.clear();
         for &(tlwh, score, class_id) in detections {
             let [_, _, width, height] = tlwh;
-            if !tlwh.iter().all(|v| v.is_finite())
-                || width <= 0.0
-                || height <= 0.0
-                || !(0.0..=1.0).contains(&score)
+            if !tlwh.iter().all(|v| v.is_finite()) ||
+                width <= 0.0 ||
+                height <= 0.0 ||
+                !(0.0..=1.0).contains(&score)
             {
                 continue;
             }
@@ -422,8 +425,8 @@ impl ByteTrack {
         };
         self.candidates.clear();
         for (r, track) in (0u16..).zip(&self.pool_cache) {
-            if track.frame_id == self.frame_id
-                || secondary && track.state != TrackState::Tracked
+            if track.frame_id == self.frame_id ||
+                secondary && track.state != TrackState::Tracked
             {
                 continue;
             }
@@ -441,8 +444,8 @@ impl ByteTrack {
             if let (Some(track), Some(detection)) = (
                 self.pool_cache.get_mut(usize::from(r)),
                 detections.get_mut(usize::from(c)),
-            ) && track.frame_id != self.frame_id
-                && !detection.is_activated
+            ) && track.frame_id != self.frame_id &&
+                !detection.is_activated
             {
                 track.update(detection, self.frame_id, &self.kalman_filter);
                 detection.is_activated = true;

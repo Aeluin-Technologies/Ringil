@@ -1,10 +1,12 @@
+//! Bounded priority queue with FIFO order within each traffic class.
+
 use std::collections::VecDeque;
 
-use passerelle::ringil::swarm::v1::{
-    PriorityLevel, RingilFrame, ringil_frame::Payload,
-};
+use passerelle::ringil::swarm::v1::ringil_frame::Payload;
+use passerelle::ringil::swarm::v1::{PriorityLevel, RingilFrame};
 
-/// Priority-aware buffer.
+/// One shared capacity across four FIFO classes. Sustained higher-priority
+/// traffic can starve lower classes.
 pub struct PriorityFrameBuffer {
     critical_q: VecDeque<RingilFrame>,
     high_q: VecDeque<RingilFrame>,
@@ -15,7 +17,7 @@ pub struct PriorityFrameBuffer {
 }
 
 impl PriorityFrameBuffer {
-    /// Create a new [`PriorityFrameBuffer`].
+    /// Limit retained frames across all classes. Zero disables admission.
     pub fn new(max_len: usize) -> Self {
         Self {
             critical_q: VecDeque::new(),
@@ -40,7 +42,9 @@ impl PriorityFrameBuffer {
         }
     }
 
-    /// Push frame into the appropriate queue with overflow eviction.
+    /// At capacity, evict the oldest frame of the lowest occupied class
+    /// if its priority is at most that of the new frame. Otherwise drop
+    /// the incoming frame.
     pub fn push(&mut self, frame: RingilFrame) {
         let priority = Self::get_priority(&frame);
 
@@ -70,7 +74,7 @@ impl PriorityFrameBuffer {
         self.current_len += 1;
     }
 
-    /// Pop the highest priority frame available (Strict Priority Scheduling).
+    /// Remove the oldest frame in the highest occupied class.
     pub fn pop(&mut self) -> Option<RingilFrame> {
         let frame = self
             .critical_q
@@ -85,6 +89,7 @@ impl PriorityFrameBuffer {
         frame
     }
 
+    /// Whether a pop would currently yield no frame.
     pub fn is_empty(&self) -> bool {
         self.current_len == 0
     }
@@ -92,8 +97,9 @@ impl PriorityFrameBuffer {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use passerelle::ringil::swarm::v1::PerceptionEvent;
+
+    use super::*;
 
     fn frame(priority: PriorityLevel, id: u32) -> RingilFrame {
         RingilFrame {

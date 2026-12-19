@@ -1,25 +1,27 @@
 //! Bind the tracker output without admitting data-dependent policy or effects.
 
+use anyhow::{Context, Result};
+use galadril_ontology::validation::{Contract, Limits, Scalar};
+use galadril_ontology::{ModuleVersion, SymbolRef, Version};
+use num_traits::ToPrimitive;
+use sha2::{Digest, Sha256};
+
 use super::{Facts, checked, invariants};
 use crate::Obstacle;
-use anyhow::Result;
-use galadril_ontology::{
-    ModuleVersion, SymbolRef, Version,
-    validation::{Contract, Limits, Scalar},
-};
-use sha2::{Digest, Sha256};
 
 const PERCEPTION_SOURCE: &str = include_str!("../../ontology/perception.gol");
 
-/// Prevent NaNs, infinities and saturating casts from manufacturing valid facts.
+/// Prevent NaNs, infinities and saturating casts from manufacturing valid
+/// facts.
 fn integer(value: f64) -> Result<Scalar<'static>> {
-    anyhow::ensure!(
-        (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&value),
-        "visual fact outside fixed-point domain"
-    );
-    Ok(Scalar::I32(value as i32))
+    Ok(Scalar::I32(
+        value
+            .to_i32()
+            .context("visual fact outside fixed-point domain")?,
+    ))
 }
 
+/// Checked GOL invariants for observations in image coordinates.
 pub struct ObstacleContract {
     checks: Contract,
     source_hash: String,
@@ -27,6 +29,10 @@ pub struct ObstacleContract {
 
 impl ObstacleContract {
     /// Only the trusted build-time ontology is eligible for publication.
+    ///
+    /// # Errors
+    /// Fails if the embedded ontology cannot bind its versioned obstacle
+    /// owner and executable invariants.
     pub fn load() -> Result<Self> {
         Self::compile(PERCEPTION_SOURCE)
     }
@@ -46,14 +52,21 @@ impl ObstacleContract {
         })
     }
 
+    /// Nominal symbol used to identify the validated rows.
     pub fn owner(&self) -> &SymbolRef {
         self.checks.owner()
     }
 
+    /// Lowercase SHA-256 of the embedded perception source.
     pub fn source_hash(&self) -> &str {
         &self.source_hash
     }
 
+    /// Validate one track in millipixels and parts per billion.
+    ///
+    /// # Errors
+    /// Rejects invalid IDs, nonfinite or unrepresentable facts, negative
+    /// centres, nonpositive extents and confidence outside the unit interval.
     pub fn check(&self, observation: &Obstacle) -> Result<()> {
         // GOL excludes floating-point ordering. Rounding toward the exterior
         // preserves negative centers and strictly positive subpixel extents.

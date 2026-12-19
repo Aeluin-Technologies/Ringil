@@ -1,6 +1,7 @@
 //! Test configuration and graceful shutdown at the executable boundary.
 
-use std::{path::Path, process::Command};
+use std::path::Path;
+use std::process::Command;
 
 #[test]
 fn isolated_process_requires_policy_and_exits_on_dora_stop()

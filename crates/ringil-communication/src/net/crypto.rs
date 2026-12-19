@@ -1,20 +1,19 @@
+//! Authenticated encryption of individual Passerelle frames.
+
 use anyhow::{Context, Result};
-use chacha20poly1305::{
-    ChaCha20Poly1305, Key, Nonce,
-    aead::{Aead, KeyInit},
-};
+use chacha20poly1305::aead::{Aead, KeyInit};
+use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use passerelle::ringil::swarm::v1::RingilFrame;
 use prost::Message;
 use rand::Rng;
 
-/// Zero-trust payload encryptor using ChaCha20-Poly1305 (AEAD).
-/// Adds 28 bytes of overhead (12 byte nonce + 16 byte MAC).
+/// Each sealed payload includes a 12-byte nonce and a 16-byte tag.
 pub struct PayloadEncryptor {
     cipher: ChaCha20Poly1305,
 }
 
 impl PayloadEncryptor {
-    /// Initialize from a 32-byte key (extracted from TPM by NixOS).
+    /// Use a 32-byte shared key provisioned by the caller.
     pub fn new(key_bytes: &[u8; 32]) -> Self {
         let key = Key::from_slice(key_bytes);
         Self {
@@ -23,6 +22,9 @@ impl PayloadEncryptor {
     }
 
     /// Serialize and encrypt a Protobuf frame.
+    ///
+    /// # Errors
+    /// Returns a serialization or authenticated encryption failure.
     pub fn encrypt(&self, frame: &RingilFrame) -> Result<Vec<u8>> {
         let mut buf = Vec::with_capacity(frame.encoded_len());
         frame.encode(&mut buf)?;
@@ -46,6 +48,10 @@ impl PayloadEncryptor {
     }
 
     /// Decrypt and deserialize a Protobuf frame.
+    ///
+    /// # Errors
+    /// Rejects truncated payloads, failed authentication and malformed frames.
+    /// Successful authentication alone does not establish freshness.
     pub fn decrypt(&self, payload: &[u8]) -> Result<RingilFrame> {
         if payload.len() < 28 {
             anyhow::bail!("Payload too short, missing nonce or MAC");

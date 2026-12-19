@@ -23,6 +23,8 @@
     nixpkgs.follows = "nix-ros-overlay/nixpkgs";
     disko.url = "github:nix-community/disko";
     disko.inputs.nixpkgs.follows = "nixpkgs";
+    rust-overlay.url = "github:oxalica/rust-overlay";
+    rust-overlay.inputs.nixpkgs.follows = "nixpkgs";
   };
 
   outputs = {
@@ -35,6 +37,8 @@
   } @ inputs: let
     supportedSystems = ["aarch64-linux" "aarch64-darwin"];
     forAllSystems = nixpkgs.lib.genAttrs supportedSystems;
+    formatterFor = system: inputs.rust-overlay.lib.mkRustBin {} nixpkgs.legacyPackages.${system};
+    rustfmtFor = system: (formatterFor system).nightly."2026-08-21".rustfmt-preview;
 
     galadrilConfig = {
       endpoint = let
@@ -156,6 +160,23 @@
 
     formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.alejandra);
 
+    checks = forAllSystems (system: let
+      pkgs = nixpkgs.legacyPackages.${system};
+    in {
+      rust-policy =
+        pkgs.runCommand "ringil-rust-policy" {
+          nativeBuildInputs = [pkgs.cargo pkgs.rustc (rustfmtFor system) pkgs.python3];
+        } ''
+          cd ${self}
+          export CARGO_NET_OFFLINE=true
+          python3 -B -m unittest \
+            tools.test_architecture.RuntimeBoundary.test_workspace_has_one_release_identity_and_lint_policy \
+            tools.test_architecture.RuntimeBoundary.test_rust_policy_covers_public_contracts_and_runtime_hazards
+          cargo fmt --all -- --check
+          touch "$out"
+        '';
+    });
+
     apps =
       (forAllSystems (system: let
         pkgs = nixpkgs.legacyPackages.${system};
@@ -165,7 +186,7 @@
         test = pkgs.writeShellApplication {
           name = "ringil-test";
           runtimeInputs = with pkgs;
-            [cargo rustc rustfmt clippy pkg-config protobuf cmake ffmpeg-headless alejandra nix bash ripgrep stdenv.cc llvmPackages_23.llvm (python3.withPackages (ps: [ps.tree-sitter ps.tree-sitter-rust ps.onnx ps.numpy]))]
+            [cargo rustc (rustfmtFor system) clippy pkg-config protobuf cmake ffmpeg-headless alejandra nix bash ripgrep stdenv.cc llvmPackages_23.llvm (python3.withPackages (ps: [ps.tree-sitter ps.tree-sitter-rust ps.onnx ps.numpy]))]
             ++ lib.optionals stdenv.hostPlatform.isLinux [libclang util-linux]
             ++ nativeLibraries;
           text = ''
@@ -197,7 +218,9 @@
             generator="$PWD/tools/onnx_fixtures.py"
             (cd "$MODEL_DIR" && python3 -B "$generator")
             cargo clippy --workspace --all-targets --locked --features ringil-perception/onnx-tests -- -D warnings
+            cargo clippy --workspace --all-targets --locked --features ringil-perception/jetson -- -D warnings
             cargo check --workspace --locked --features ringil-perception/jetson
+            RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
             cargo test --workspace --locked --features ringil-perception/onnx-tests
             cargo test --workspace --locked --example sih
             cargo build --workspace --locked --example sih --bin ringil-bridge
@@ -266,7 +289,7 @@
         name = "drone-dev";
 
         packages = with pkgs;
-          [cargo rustc rustfmt clippy pkg-config protobuf cmake ffmpeg-headless alejandra]
+          [cargo rustc (rustfmtFor system) clippy pkg-config protobuf cmake ffmpeg-headless alejandra]
           ++ lib.optionals stdenv.hostPlatform.isLinux [
             colcon
             rosPackages.lyrical.ros-core

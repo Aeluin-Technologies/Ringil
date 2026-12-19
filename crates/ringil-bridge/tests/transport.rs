@@ -1,19 +1,23 @@
+//! Exercise subscription lifetime, saturation and loss on an isolated Zenoh
+//! session.
+
 use std::time::Duration;
 
 use anyhow::Result;
+use dora_node_api::integration_testing::integration_testing_format::{
+    IncomingEvent, TimedIncomingEvent,
+};
 use dora_node_api::integration_testing::{
     IntegrationTestInput, TestingInput, TestingOptions, TestingOutput,
-    drain_outputs,
-    integration_testing_format::{IncomingEvent, TimedIncomingEvent},
-    output_channel, setup_integration_testing,
+    drain_outputs, output_channel, setup_integration_testing,
 };
-use dora_ros2_bridge::transport::{
-    Ros2Qos,
-    zenoh::{
-        Context, ContextOptions, compatibility::TypeDescriptionResolver,
-        keyexpr::TopicToken, pubsub::NodePublisher, qos::ZenohQosMapping,
-        serialize_cdr,
-    },
+use dora_ros2_bridge::transport::Ros2Qos;
+use dora_ros2_bridge::transport::zenoh::compatibility::TypeDescriptionResolver;
+use dora_ros2_bridge::transport::zenoh::keyexpr::TopicToken;
+use dora_ros2_bridge::transport::zenoh::pubsub::NodePublisher;
+use dora_ros2_bridge::transport::zenoh::qos::ZenohQosMapping;
+use dora_ros2_bridge::transport::zenoh::{
+    Context, ContextOptions, serialize_cdr,
 };
 use ringil_bridge::ros::TemperatureTopic;
 use tokio::time::timeout;

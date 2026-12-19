@@ -1,13 +1,14 @@
-//! Test-only Dora source and independent observer for the isolated SIH fixture.
+//! Test-only Dora source and independent observer for the isolated SIH
+//! fixture.
 
 use std::io::{BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
+use dora_node_api::arrow_v59::array::{Array, StringArray};
 use dora_node_api::{
     DoraNode, Event, MetadataParameters, Parameter, TryRecvError,
-    arrow_v59::array::{Array, StringArray},
     get_bool_param, get_integer_param, get_string_param,
 };
 use ringil_bridge::imu::{CDR_SIZE, TYPE_HASH};
@@ -46,10 +47,10 @@ fn record<'a>(
         let reference: galadril_ontology::SymbolRef =
             serde_json::from_str(owner)?;
         ensure!(
-            reference.key().ontology().to_string() == "ringil.imu"
-                && reference.version()
-                    == &galadril_ontology::Version::new(1, 2, 0)
-                && reference.key().name().as_str() == name,
+            reference.key().ontology().to_string() == "ringil.imu" &&
+                reference.version() ==
+                    &galadril_ontology::Version::new(1, 2, 0) &&
+                reference.key().name().as_str() == name,
             "incorrect GOL owner"
         );
     }
@@ -194,9 +195,10 @@ fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use dora_node_api::arrow_v59::array::StringArray;
     use dora_node_api::{MetadataParameters, Parameter};
+
+    use super::*;
 
     #[test]
     fn refuses_missing_or_mistyped_clock_and_provenance() -> anyhow::Result<()>

@@ -1,4 +1,5 @@
-//! Exercise the shipping RGB, ONNX, tracker, GOL and Arrow path on a fixed clip.
+//! Exercise the shipping RGB, ONNX, tracker, GOL and Arrow path on a fixed
+//! clip.
 #![cfg(feature = "onnx-tests")]
 
 use std::io::Read;

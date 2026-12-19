@@ -1,16 +1,16 @@
 //! ONNX adapter for end-to-end YOLO26 COCO exports.
 
 mod input;
-use crate::CameraFrame;
-use input::ModelInput;
 use std::path::Path;
 
-use crate::events::{ObjectClass, OrientedBoundingBox};
 use eyre::{ContextCompat, Result, ensure};
-use ort::{
-    session::Session,
-    value::{TensorElementType, TensorRef},
-};
+use input::ModelInput;
+use num_traits::ToPrimitive;
+use ort::session::Session;
+use ort::value::{TensorElementType, TensorRef};
+
+use crate::CameraFrame;
+use crate::events::{ObjectClass, OrientedBoundingBox};
 
 pub struct YoloDetector {
     model: Session,
@@ -32,23 +32,25 @@ impl YoloDetector {
             eyre::bail!("expected NCHW RGB")
         };
         ensure!(w == h && (1..=2048).contains(&w), "invalid image size");
+        let side = u32::try_from(w)?;
+        let max_rows = i64::try_from(crate::MAX_DETECTIONS)?;
         ensure!(
-            input.dtype().tensor_type() == Some(TensorElementType::Float32)
-                && output.dtype().tensor_type()
-                    == Some(TensorElementType::Float32)
-                && matches!(
+            input.dtype().tensor_type() == Some(TensorElementType::Float32) &&
+                output.dtype().tensor_type() ==
+                    Some(TensorElementType::Float32) &&
+                matches!(
                     **output
                         .dtype()
                         .tensor_shape()
                         .context("missing output shape")?,
-                    [1, rows, 6] if (1..=crate::MAX_DETECTIONS as i64).contains(&rows)
+                    [1, rows, 6] if (1..=max_rows).contains(&rows)
                 ),
             "expected fixed FP32 end-to-end output"
         );
         Ok(Self {
             model,
-            side: w as u32,
-            input: ModelInput::new(w as u32),
+            side,
+            input: ModelInput::new(side),
         })
     }
 
@@ -114,7 +116,8 @@ impl Letterbox {
             height: bottom - top,
             angle: 0.0,
         };
-        Ok(Some((bbox, score, coco_class(class as u8))))
+        let code = class.to_u8().context("unrepresentable COCO index")?;
+        Ok(Some((bbox, score, coco_class(code))))
     }
 }
 

@@ -1,11 +1,13 @@
+//! Route peer traffic over a caller-configured Zenoh session.
+
 use std::sync::Arc;
 
 use anyhow::Result;
+use passerelle::ringil::swarm::v1::RingilFrame;
 use tokio::sync::mpsc;
 use zenoh::{Config, Result as ZResult, Session};
 
 use crate::net::crypto::PayloadEncryptor;
-use passerelle::ringil::swarm::v1::RingilFrame;
 
 /// Defines the routing topology for a message.
 #[derive(Debug, Clone, Copy)]
@@ -33,14 +35,20 @@ impl SwarmTarget {
     }
 }
 
+/// One local peer and its shared payload key. The caller owns network
+/// isolation.
 pub struct SwarmNode {
     session: Session,
     encryptor: Arc<PayloadEncryptor>,
+    /// Expected source on publication and local unicast destination.
     pub drone_id: u32,
 }
 
 impl SwarmNode {
     /// Deployment owns discovery and interface policy.
+    ///
+    /// # Errors
+    /// Returns the Zenoh error if the requested session cannot be opened.
     pub async fn new(
         drone_id: u32,
         tpm_key: &[u8; 32],
@@ -57,6 +65,10 @@ impl SwarmNode {
     }
 
     /// Encrypts and publishes a frame to a specific swarm topology.
+    ///
+    /// # Errors
+    /// Rejects a foreign source ID, serialization or encryption failure, or
+    /// a failed Zenoh write. Acceptance does not imply remote delivery.
     pub async fn publish(
         &self,
         target: SwarmTarget,
@@ -78,6 +90,12 @@ impl SwarmNode {
     }
 
     /// Subscribes to messages relevant to this node.
+    /// The bounded receiver merges global, unicast and optional cluster
+    /// traffic. Invalid frames are dropped. Dropping the receiver stops
+    /// its readers.
+    ///
+    /// # Errors
+    /// Fails if any requested subscription cannot be declared.
     pub async fn subscribe_system(
         &self,
         current_cluster: Option<u32>,
@@ -130,8 +148,8 @@ impl SwarmNode {
                                 .as_str()
                                 .rsplit('/')
                                 .next()
-                                .and_then(|id| id.parse::<u32>().ok())
-                                != Some(frame.source_node_id)
+                                .and_then(|id| id.parse::<u32>().ok()) !=
+                                Some(frame.source_node_id)
                             {
                                 tracing::warn!(
                                     ?topic_name,

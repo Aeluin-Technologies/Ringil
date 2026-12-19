@@ -1,9 +1,13 @@
 //! Separable triangle projection with one intermediate scanline per detector.
 
-use super::Letterbox;
-use crate::{CameraFrame, PixelOrder, frame::MAX_AXIS};
-use eyre::{ContextCompat, Result};
 use std::ops::Range;
+
+use eyre::{ContextCompat, Result};
+use num_traits::ToPrimitive;
+
+use super::Letterbox;
+use crate::frame::MAX_AXIS;
+use crate::{CameraFrame, PixelOrder};
 
 struct Axis {
     spans: Vec<(usize, Range<usize>)>,
@@ -12,7 +16,8 @@ struct Axis {
 
 impl Axis {
     fn new(side: usize) -> Self {
-        // Each filter covers at most twice the reduction ratio plus two edge pixels.
+        // Each filter covers at most twice the reduction ratio plus two edge
+        // pixels.
         Self {
             spans: Vec::with_capacity(side),
             weights: Vec::with_capacity(2 * (MAX_AXIS + side)),
@@ -26,8 +31,16 @@ impl Axis {
         let radius = scale.max(1.0);
         for pixel in 0..target {
             let at = (pixel as f32 + 0.5) * scale;
-            let first = (at - radius).floor().max(0.0) as usize;
-            let end = ((at + radius).ceil() as usize).min(source);
+            let first = (at - radius)
+                .floor()
+                .max(0.0)
+                .to_usize()
+                .context("invalid kernel start")?;
+            let end = (at + radius)
+                .ceil()
+                .to_usize()
+                .context("invalid kernel end")?
+                .min(source);
             let start = self.weights.len();
             self.weights.extend((first..end).map(|p| {
                 let distance = ((p as f32 - (at - 0.5)) / radius).abs();
@@ -96,11 +109,15 @@ impl ModelInput {
     ) -> Result<Letterbox> {
         let side = self.side;
         let scale = side as f32 / frame.width.max(frame.height) as f32;
-        let scaled = |len: usize| {
-            ((len as f32 * scale).round() as usize).clamp(1, side)
+        let scaled = |len: usize| -> Result<usize> {
+            Ok((len as f32 * scale)
+                .round()
+                .to_usize()
+                .context("invalid projection extent")?
+                .clamp(1, side))
         };
-        let width = scaled(frame.width);
-        let height = scaled(frame.height);
+        let width = scaled(frame.width)?;
+        let height = scaled(frame.height)?;
         let left = (side - width) / 2;
         let top = (side - height) / 2;
         let direct = (width, height) == (frame.width, frame.height);
@@ -197,6 +214,11 @@ impl Axis {
                 *dst += src * weight;
             }
         }
-        Ok(sum.map(|value| value.round() as u8))
+        let [Some(r), Some(g), Some(b)] =
+            sum.map(|value| value.round().to_u8())
+        else {
+            eyre::bail!("filter produced a channel outside the byte range")
+        };
+        Ok([r, g, b])
     }
 }

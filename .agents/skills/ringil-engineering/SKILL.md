@@ -31,11 +31,37 @@ to local telemetry. Use the rows relevant to the change.
 | Performance | Preserve bounded queues and borrowed buffers. Report input, build profile, CPU, RSS, p50/p95/p99 and exclusions. Verify the same outputs before comparing times. |
 | Code quality | Review every score from 10 through 30. Missing functions and higher scores fail. Check duplicate ownership of invariants before extracting helpers. |
 
+## Rust contracts and lint policy
+
+Follow the [engineering guidance](https://github.com/Aeluin-Technologies/Galadril/blob/f7a228e171809e00965dfffd974b85db341f2195/.agents/references/ENGINEERING.md).
+When updating the Galadril revision, compare the workspace lint tables,
+`clippy.toml` and `rustfmt.toml` at that revision. Update the policy test first.
+Each member inherits `lints.workspace = true`. Keep rules in the root manifest.
+
+- Validate wire data before admission. Keep units, clock domains and valid ranges
+  explicit. Use private fields and checked constructors for constrained values.
+  Preserve the rejected condition in a typed error. Test the exact boundary,
+  both adjacent failures and the state of the next accepted sample.
+- Document public contracts in English. Explain ownership, ordering, side effects,
+  resource bounds and guarantees on failure when callers depend on them.
+  Use Rustdoc `# Errors` for actual failure conditions and `# Panics` where
+  applicable. Ringil forbids unsafe code. Check caller obligations under
+  `# Safety` when reviewing upstream bindings. Run examples as doctests.
+- Borrow payloads, reuse scratch space and check conversions and slice access.
+  Keep blocking work off executors. Bound queues and test overload. Never
+  discard a fallible result or hold a lock across an await.
+- Resolve warnings in production, tests and examples. If a lint is demonstrably
+  inapplicable, use the narrowest `#[expect(..., reason = "...")]` and explain
+  the invariant that makes it safe. Stale expectations fail the build.
+- Format with `nix develop --accept-flake-config --command cargo fmt --all`.
+  Only the formatter uses a pinned nightly. Check Clippy on both feature sets
+  and build Rustdoc via the Nix test app before reviewing coverage.
+
 ## Verify and hand off
 
 Run the focused tests and the [workspace gates](../../../README.md#run-locally).
 Run `nix run .#test --accept-flake-config -- --coverage` for Rust changes.
 The instrumented binary is unsuitable for latency measurements. Rebuild with the normal
 test app before timed replays. Use the [qualification procedures](../../../docs/qualification.md#reproduction)
-for affected transports. Keep known failures visible. Provide signed commits, versions,
+for affected transports. Keep known failures visible. Use Conventional Commits and `git commit -s -S`. Provide versions,
 results, experiments that were skipped and the evidence still required for deployment.

@@ -93,8 +93,8 @@ impl MetricsService for Receiver {
             .flat_map(|resource| resource.scope_metrics)
             .flat_map(|scope| scope.metrics)
         {
-            if metric.name == "ringil.thermal.queue_age"
-                && let Some(Data::Histogram(histogram)) = &metric.data
+            if metric.name == "ringil.thermal.queue_age" &&
+                let Some(Data::Histogram(histogram)) = &metric.data
             {
                 for point in &histogram.data_points {
                     if let (Some(min), Some(max)) = (point.min, point.max) {
@@ -228,8 +228,11 @@ fn verify_imu(evidence: &Evidence) -> Result<()> {
 async fn check_thermal(combined: bool) -> Result<()> {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     anyhow::ensure!(
-        workspace.join("target/debug/ringil-bridge").canonicalize()?
-            == Path::new(env!("CARGO_BIN_EXE_ringil-bridge")).canonicalize()?,
+        workspace
+            .join("target/debug/ringil-bridge")
+            .canonicalize()? ==
+            Path::new(env!("CARGO_BIN_EXE_ringil-bridge"))
+                .canonicalize()?,
         "Lyrical simulation requires the workspace debug binary"
     );
     let report = collect(move |port| {
@@ -288,9 +291,9 @@ fn check_chain(spans: &[Span]) -> Result<()> {
         assert!(source.parent_span_id.is_empty());
         let child = |parent: &Span, name: &str| {
             spans.iter().find(|s| {
-                s.name == name
-                    && s.trace_id == source.trace_id
-                    && s.parent_span_id == parent.span_id
+                s.name == name &&
+                    s.trace_id == source.trace_id &&
+                    s.parent_span_id == parent.span_id
             })
         };
         let analysis = child(source, "ringil.imu.observe")

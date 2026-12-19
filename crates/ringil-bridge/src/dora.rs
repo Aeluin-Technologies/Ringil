@@ -1,26 +1,37 @@
-//! One event loop serializes admission tickets without sharing mutable sensor state.
+//! One event loop serializes admission tickets without sharing mutable sensor
+//! state.
 
 use std::time::Instant;
 
 use anyhow::{Result, bail};
-use dora_node_api::{
-    DoraNode, Event, MetadataParameters, Parameter, arrow_v59::array::Array,
-};
+use dora_node_api::arrow_v59::array::Array;
+use dora_node_api::{DoraNode, Event, MetadataParameters, Parameter};
 use galadril_telemetry::{ConfigureTelemetry, TelemetryConfig};
 use opentelemetry::metrics::{Counter, Histogram, Meter};
 use ringil_core::{Continuity, Pipeline, Reading, State};
-use ringil_dora::{Provenance, telemetry::DoraTrace};
+use ringil_dora::Provenance;
+use ringil_dora::telemetry::DoraTrace;
 
 use crate::imu;
 
 type Latest<'a> = &'a mut dyn FnMut() -> Result<Option<Reading>>;
 
+/// Sensors admitted before the event loop starts.
 pub enum Inputs<'a> {
+    /// Poll at most one pending reading per timer tick.
     Thermal(Latest<'a>),
+    /// Receive serialized IMU observations without opening a ROS session.
     Imu,
+    /// Interleave both sources on a shared supervisor with independent clocks.
     Combined(Latest<'a>),
 }
 
+/// Process events synchronously until Dora stops or closes the input stream.
+/// Rejected measurements are counted and skipped without advancing time.
+///
+/// # Errors
+/// Propagates instrumentation, admission, node, input and publication
+/// failures.
 pub fn run(inputs: Inputs<'_>) -> Result<()> {
     let telemetry = TelemetryConfig::Library {
         name: "ringil.analysis",

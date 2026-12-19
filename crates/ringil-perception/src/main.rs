@@ -1,19 +1,18 @@
+//! Adapt single-row Dora camera inputs to validated, non-identifying obstacle
+//! batches.
+
 use std::sync::Arc;
 use std::time::Instant;
 
 use dora_node_api::arrow_v59::array::{
     Array, ListArray, StructArray, UInt8Array, UInt32Array,
 };
-use dora_node_api::{
-    self, DoraNode, Event, MetadataParameters, Parameter,
-    dora_core::config::DataId,
-};
+use dora_node_api::dora_core::config::DataId;
+use dora_node_api::{self, DoraNode, Event, MetadataParameters, Parameter};
 use galadril_telemetry::{ConfigureTelemetry, TelemetryConfig};
 use ringil_core::ObstacleContract;
-use ringil_dora::{
-    Provenance,
-    telemetry::{DoraTrace, with_telemetry},
-};
+use ringil_dora::Provenance;
+use ringil_dora::telemetry::{DoraTrace, with_telemetry};
 use ringil_perception::{
     CameraFrame, InstinctPipeline, MAX_DETECTIONS, PixelOrder,
     encode_obstacles_to_arrow,
@@ -43,7 +42,8 @@ fn run() -> anyhow::Result<()> {
     let mut pipeline = InstinctPipeline::new(std::env::var("MODEL_DIR")?)
         .map_err(inference_error)?;
     let output = DataId::from("obstacles");
-    // Up to one obstacle, one person event and one previous loss per admitted row.
+    // Up to one obstacle, one person event and one previous loss per admitted
+    // row.
     let mut observations = Vec::with_capacity(3 * MAX_DETECTIONS);
     let (mut node, mut events) = DoraNode::init_from_env_force()?;
     tracing::info!(source_sha256 = contract.source_hash(), "perception ready");
@@ -182,9 +182,10 @@ fn decode_ros2_image(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use dora_node_api::arrow_v59::array::StringArray;
     use dora_node_api::arrow_v59::datatypes::{DataType, Field, UInt8Type};
+
+    use super::*;
 
     fn image(
         encoding: &str,
@@ -229,7 +230,7 @@ mod tests {
     fn checks_ros_layout_before_allocating() -> anyhow::Result<()> {
         let bytes = vec![Some(3), Some(2), Some(1)];
         assert!(decode_ros2_image(&image("mono8", 3, bytes.clone())).is_err());
-        assert!(decode_ros2_image(&image("rgb8", 4, bytes.clone())).is_err());
+        assert!(decode_ros2_image(&image("rgb8", 4, bytes)).is_err());
         assert!(decode_ros2_image(&image("rgb8", 3, vec![None; 3])).is_err());
         let frame =
             image("bgr8", 4, vec![Some(3), Some(2), Some(1), Some(42)]);
@@ -253,13 +254,12 @@ mod tests {
 #[cfg(all(test, feature = "onnx-tests"))]
 #[test]
 fn dora_keeps_the_track_across_two_images() -> anyhow::Result<()> {
+    use dora_node_api::integration_testing::integration_testing_format::{
+        IncomingEvent, InputData, TimedIncomingEvent,
+    };
     use dora_node_api::integration_testing::{
         IntegrationTestInput, TestingInput, TestingOptions, TestingOutput,
-        drain_outputs,
-        integration_testing_format::{
-            IncomingEvent, InputData, TimedIncomingEvent,
-        },
-        output_channel, setup_integration_testing,
+        drain_outputs, output_channel, setup_integration_testing,
     };
     use dora_node_api::serde_json::json;
     let field = |name: &str, ty| {

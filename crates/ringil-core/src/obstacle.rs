@@ -2,34 +2,62 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Stable Ringil class codes on the obstacle wire, independent of COCO
+/// indices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum ObjectClass {
+    /// Human presence without any identity assertion.
     Person = 0,
+    /// Pedal cycle, distinct from a motorized two-wheeler.
     Bicycle = 1,
+    /// Passenger car excluding buses and heavy goods vehicles.
     Car = 2,
+    /// Motorized two-wheeler.
     Motorcycle = 3,
+    /// Passenger bus, including a coach.
     Bus = 4,
+    /// Road freight vehicle.
     Truck = 5,
+    /// Rail vehicle including its carriages.
     Train = 6,
+    /// Animal detection with species distinctions discarded.
     Animal = 7,
+    /// Illuminated road signal without a phase estimate.
     TrafficLight = 10,
+    /// Roadside water access fixture.
     FireHydrant = 11,
+    /// Distinct stop-sign code retained for legacy receivers.
     StopSign = 12,
+    /// On-street parking payment equipment.
     ParkingMeter = 13,
+    /// Fixed outdoor seating.
     Bench = 14,
+    /// Tree or trunk in the observed scene.
     Tree = 15,
+    /// Structure classified as a building.
     Building = 16,
+    /// Linear barrier distinct from a solid wall.
     Fence = 17,
+    /// Upright support such as a utility pole.
     Pole = 20,
+    /// Overhead electrical conductor.
     PowerLine = 21,
+    /// Road sign without a dedicated class code.
     TrafficSign = 22,
+    /// Solid vertical barrier.
     Wall = 23,
+    /// Bag intended for carrying on the back.
     Backpack = 30,
+    /// Handheld canopy.
     Umbrella = 31,
+    /// Small hand-carried bag.
     Handbag = 32,
+    /// Travel luggage.
     Suitcase = 33,
+    /// Waste collection receptacle.
     TrashCan = 34,
+    /// Fallback for unsupported or unrecognized codes.
     Unknown = 255,
 }
 
@@ -66,14 +94,22 @@ impl From<i64> for ObjectClass {
     }
 }
 
+/// Axis-aligned image observation awaiting GOL validation.
 #[derive(Clone, Copy, Debug)]
 pub struct Obstacle {
+    /// Nonzero tracker ID scoped to the current camera stream.
     pub id: u64,
+    /// Ringil class after mapping detector-specific indices.
     pub class: ObjectClass,
+    /// Horizontal centre in pixels from the left edge.
     pub cx: f32,
+    /// Vertical centre in pixels from the top edge.
     pub cy: f32,
+    /// Positive horizontal extent in pixels.
     pub width: f32,
+    /// Positive vertical extent in pixels.
     pub height: f32,
+    /// Detector score in the inclusive unit interval.
     pub confidence: f32,
 }
 

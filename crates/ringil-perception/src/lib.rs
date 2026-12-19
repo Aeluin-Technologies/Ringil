@@ -1,3 +1,6 @@
+//! Borrow camera frames for detection, tracking and checked obstacle
+//! publication.
+
 mod events;
 mod frame;
 mod models;

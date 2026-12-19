@@ -1,13 +1,12 @@
 //! Validate independent integration windows without translating sensor clocks.
 
+use anyhow::{Result, ensure};
+use galadril_ontology::checked::BinaryOp;
+use galadril_ontology::validation::{Contract, Limits, Scalar};
+use galadril_ontology::{ModuleVersion, Version};
+
 use super::{Condition, Facts, checked, derivation, invariants, threshold};
 use crate::{Continuity, ImuSample, ImuStamp};
-use anyhow::{Result, ensure};
-use galadril_ontology::{
-    ModuleVersion, Version,
-    checked::BinaryOp,
-    validation::{Contract, Limits, Scalar},
-};
 
 pub(crate) const IMU_SOURCE: &str = include_str!("../../ontology/imu.gol");
 

@@ -1,15 +1,15 @@
 //! Boundary for the Lyrical SensorCombined contract on either ROS middleware.
 
 use anyhow::{Context, Result, ensure};
-use dora_node_api::{
-    MetadataParameters, Parameter,
-    arrow_v59::array::{Array, UInt8Array},
-};
+use dora_node_api::arrow_v59::array::{Array, UInt8Array};
+use dora_node_api::{MetadataParameters, Parameter};
 use dora_ros2_bridge::transport::zenoh::deserialize_cdr;
 use ringil_core::{ImuEvent, ImuSample, ImuStamp, ImuVector};
 
+/// Pinned REP-2016 identity of the accepted PX4 SensorCombined definition.
 pub const TYPE_HASH: &str =
     "RIHS01_e8bb561edb3106315085519255a844e4420677c58bb5dece8f7e3005f9e91d4c";
+/// Total encoded size including the four-byte CDR encapsulation.
 pub const CDR_SIZE: usize = 52;
 
 /// Field order and widths are fixed by the pinned px4_msgs type description.
@@ -27,6 +27,13 @@ struct SensorCombined {
     gyro_calibration_count: u8,
 }
 
+/// Decode a single non-null byte array with boot-relative microseconds.
+/// Vector and integration invariants run during pipeline admission of the
+/// sample.
+///
+/// # Errors
+/// Rejects a foreign type, invalid layout or encoding, missing relative
+/// time, arithmetic overflow and timestamps outside positive Dora integers.
 pub fn decode(data: &dyn Array, type_hash: &str) -> Result<ImuSample> {
     ensure!(type_hash == TYPE_HASH, "unexpected SensorCombined identity");
     let bytes = data
