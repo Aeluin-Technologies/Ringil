@@ -71,3 +71,67 @@ pub fn run(mut latest: impl FnMut() -> Result<Option<Reading>>) -> Result<()> {
     }
     Ok(())
 }
+
+/// Only the boot-relative observation time crosses the middleware boundary.
+pub fn run_imu() -> Result<()> {
+    use crate::{Continuity, ImuStamp};
+    use dora_node_api::arrow_v59::array::{Array, UInt64Array};
+
+    let telemetry = TelemetryConfig::Library {
+        name: "ringil.imu",
+        version: env!("CARGO_PKG_VERSION"),
+    }
+    .configure()?;
+    let meter = telemetry.meter();
+    let rejected = meter.u64_counter("ringil.imu.rejected").build();
+    let gaps = meter.u64_counter("ringil.imu.gaps").build();
+    let mut pipeline = Pipeline::start_imu(Pipeline::BUDGET)?;
+    let (mut node, mut events) = DoraNode::init_from_env_force()?;
+    while let Some(event) = events.recv() {
+        let data = match event {
+            Event::Input { id, data, .. } if id.as_str() == "imu_time_us" => {
+                data.into_inner()
+            },
+            Event::Stop(_) => break,
+            Event::Error(_) | Event::NodeFailed { .. } => {
+                bail!("Dora input failed")
+            },
+            _ => continue,
+        };
+        let Some(array) = data
+            .as_any()
+            .downcast_ref::<UInt64Array>()
+            .filter(|array| array.len() == 1 && array.is_valid(0))
+        else {
+            rejected.add(1, &[]);
+            tracing::warn!("invalid IMU timestamp layout");
+            continue;
+        };
+        let time = array.value(0);
+        let sample =
+            ImuStamp::new(time).and_then(|stamp| pipeline.observe(stamp));
+        let state = match sample {
+            Ok(Continuity::First) => "First",
+            Ok(Continuity::Continuous) => "Continuous",
+            Ok(Continuity::Gap) => {
+                gaps.add(1, &[]);
+                tracing::warn!(boot_us = time, "IMU sample gap");
+                "Gap"
+            },
+            Err(error) => {
+                rejected.add(1, &[]);
+                tracing::warn!(%error, "IMU timestamp rejected");
+                continue;
+            },
+        };
+        let mut metadata = MetadataParameters::default();
+        metadata
+            .insert("boot_us".into(), Parameter::Integer(time.try_into()?));
+        metadata.insert(
+            "source_sha256".into(),
+            Parameter::String(pipeline.source_hash().into()),
+        );
+        node.send_output("continuity".into(), metadata, state)?;
+    }
+    Ok(())
+}
