@@ -5,7 +5,7 @@ mod domain;
 mod gol;
 mod obstacle;
 
-pub use application::{ImuPipeline, Pipeline};
+pub use application::{ImuContract, Pipeline, ThermalContract};
 pub use domain::{
     Continuity, Event, ImuEvent, ImuSample, ImuStamp, ImuVector, Reading,
     State,

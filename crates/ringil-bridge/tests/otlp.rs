@@ -171,6 +171,18 @@ fn live(port: u16) -> Result<()> {
 async fn exported_observations_preserve_parentage_and_correlated_warnings()
 -> Result<()> {
     let evidence = collect(replay).await?;
+    verify_imu(&evidence)?;
+    if std::env::var("RINGIL_TRACE_SIH").as_deref() == Ok("1") {
+        check_chain(&collect(live).await?.spans)?;
+    }
+    if std::env::var("RINGIL_TRACE_LYRICAL").as_deref() == Ok("1") {
+        check_thermal(false).await?;
+        check_thermal(true).await?;
+    }
+    Ok(())
+}
+
+fn verify_imu(evidence: &Evidence) -> Result<()> {
     assert!(evidence.counters.contains(&("ringil.imu.gaps".into(), 1)));
     assert!(
         evidence
@@ -210,27 +222,30 @@ async fn exported_observations_preserve_parentage_and_correlated_warnings()
             .counters
             .contains(&("ringil.trace.invalid".into(), 1))
     );
-    if std::env::var("RINGIL_TRACE_SIH").as_deref() == Ok("1") {
-        check_chain(&collect(live).await?.spans)?;
-    }
-    if std::env::var("RINGIL_TRACE_LYRICAL").as_deref() == Ok("1") {
-        check_thermal().await?;
-    }
     Ok(())
 }
 
-async fn check_thermal() -> Result<()> {
-    let report = collect(|port| {
-        let result = Command::new("python3")
+async fn check_thermal(combined: bool) -> Result<()> {
+    let report = collect(move |port| {
+        let mut command = Command::new("python3");
+        command
             .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
             .args(["-B", "tests/lyrical.py"])
             .env("RINGIL_LYRICAL_OTLP_PORT", port.to_string())
-            .env("RINGIL_BRIDGE", env!("CARGO_BIN_EXE_ringil-bridge"))
-            .status()?;
+            .env("RINGIL_BRIDGE", env!("CARGO_BIN_EXE_ringil-bridge"));
+        if combined {
+            command.arg("--combined");
+        }
+        let result = command.status()?;
         anyhow::ensure!(result.success(), "Lyrical fixture failed: {result}");
         Ok(())
     })
     .await?;
+    if combined {
+        verify_imu(&report)?;
+    } else {
+        assert!(!report.spans.iter().any(|s| s.name == "ringil.imu.observe"));
+    }
     assert_eq!(
         report
             .spans
@@ -241,7 +256,9 @@ async fn check_thermal() -> Result<()> {
     );
     let &(count, min, max) =
         report.queue_ages.last().context("missing queue metrics")?;
-    println!("Thermal queue age count={count} min_s={min} max_s={max}");
+    println!(
+        "Thermal queue age combined={combined} count={count} min_s={min} max_s={max}"
+    );
     assert_eq!(count, 30);
     assert!(0.0 < min && min <= max && max <= 0.250);
     Ok(())

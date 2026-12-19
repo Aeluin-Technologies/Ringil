@@ -34,36 +34,53 @@ fn isolated_process_requires_policy_and_exits_on_dora_stop()
 #[test]
 fn dora_imu_replay_reports_the_gap_and_discards_duplicate_ticks()
 -> anyhow::Result<()> {
-    let source =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/imu.json");
+    verify_imu_replay("--imu")
+}
+
+#[test]
+fn combined_mode_keeps_imu_running_during_thermal_silence()
+-> anyhow::Result<()> {
+    verify_imu_replay("--combined")
+}
+
+fn verify_imu_replay(mode: &str) -> anyhow::Result<()> {
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let dir = std::env::temp_dir()
-        .join(format!("ringil-imu-{}", std::process::id()));
+        .join(format!("ringil{mode}-{}", std::process::id()));
     std::fs::create_dir(&dir)?;
-    let output = dir.join("result.jsonl");
-    let result = Command::new(env!("CARGO_BIN_EXE_ringil-bridge"))
-        .arg("--imu")
-        .env("DORA_TEST_WITH_INPUTS", source)
-        .env("DORA_TEST_WRITE_OUTPUTS_TO", &output)
-        .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
-        .output()?;
-    assert!(result.status.success(), "{result:?}");
-    let payload = std::fs::read_to_string(&output)?;
-    std::fs::remove_file(output)?;
+    let output = dir.join("combined.jsonl");
+    let mut process = Command::new(env!("CARGO_BIN_EXE_ringil-bridge"));
+    process
+        .arg(mode)
+        .env_clear()
+        .env("DORA_TEST_WITH_INPUTS", fixtures.join("imu.json"))
+        .env("DORA_TEST_WRITE_OUTPUTS_TO", &output);
+    if mode == "--combined" {
+        process
+            .env("ROS_DOMAIN_ID", "42")
+            .env("AMENT_PREFIX_PATH", &fixtures)
+            .env("ZENOH_SESSION_CONFIG_URI", fixtures.join("isolated.json5"));
+    }
+    if let Some(path) = std::env::var_os("LLVM_PROFILE_FILE") {
+        process.env("LLVM_PROFILE_FILE", path);
+    }
+    let outcome = process.output()?;
+    let payload = std::fs::read_to_string(&output);
+    if output.exists() {
+        std::fs::remove_file(output)?;
+    }
     std::fs::remove_dir(dir)?;
-    let states = payload
+    assert!(outcome.status.success(), "{outcome:?}");
+    let rows = payload?
         .lines()
-        .map(
-            dora_node_api::serde_json::from_str::<
-                dora_node_api::serde_json::Value,
-            >,
-        )
+        .map(serde_json::from_str::<serde_json::Value>)
         .collect::<Result<Vec<_>, _>>()?;
-    let actual: Vec<_> =
-        states.iter().filter_map(|row| row.get("data")).collect();
-    assert_eq!(
-        dora_node_api::serde_json::json!(actual),
-        dora_node_api::serde_json::json!([["First"], ["Continuous"], ["Gap"]])
-    );
+    assert_eq!(rows.len(), 3);
+    for (row, state) in rows.iter().zip(["First", "Continuous", "Gap"]) {
+        assert_eq!(row.get("id"), Some(&serde_json::json!("continuity")));
+        assert_eq!(row.get("data"), Some(&serde_json::json!([state])));
+    }
     Ok(())
 }
 
@@ -111,11 +128,9 @@ fn sensor_combined_checks_layout_type_and_relative_time_before_admission()
         ),
         (4, 3)
     );
-    assert!(
-        Pipeline::start_imu(Pipeline::BUDGET)?
-            .process(sample)?
-            .clipped
-    );
+    let mut pipeline = Pipeline::new(Pipeline::BUDGET);
+    pipeline.admit_imu()?;
+    assert!(pipeline.process_imu(sample)?.clipped);
     assert!(decode(&array, "foreign").is_err());
     let mut padded = raw.clone();
     padded.resize(76, 0);

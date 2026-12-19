@@ -33,6 +33,22 @@ fixture also injects zero, an out-of-range Dora timestamp and a duplicate.
 The bridge rejects all three and continues. These are
 diagnostics and carry no authority to control the vehicle.
 
+To run both contracts under one Galadril supervisor, use the
+[combined simulation](docs/qualification.md#two-stream-admission).
+The standard Nix tests include a 20-minute accelerated sensor replay.
+The following command additionally requires Docker and the verified ARM64
+Lyrical packages.
+
+```sh
+python3 -B tests/lyrical.py --combined
+```
+
+In `ringil-bridge --combined`, the thermal receiver runs on Dora timer
+ticks and the IMU consumes Arrow frames on `sensor_combined_cdr`. The two
+streams have separate clocks, rules and outputs. The Lyrical test feeds
+real ROS temperature publishers and a synthetic Dora IMU fixture. The
+standalone `--imu` mode needs no ROS session in the bridge.
+
 To receive live telemetry from PX4 SIH through three processes under
 `dora run`, follow the [isolated SIH procedure](docs/qualification.md#reproduction).
 The observer verifies both GOL symbols, the source digest, all six axes,
@@ -57,7 +73,7 @@ nix run .#test --accept-flake-config -- --camera /path/to/yolo26s.onnx
 
 - [ringil-core](crates/ringil-core) runs GOL rules and invariants through
   Galadril's pinned Rust parser, semantic analyzer and scalar evaluator.
-  Its IMU and thermal streams use Galadril's worker supervisor.
+  Its IMU and thermal streams share one Galadril worker supervisor per bridge.
 - [ringil-dora](crates/ringil-dora) binds local GOL provenance to Dora
   outputs and propagates trace parents through Galadril telemetry.
 - [ringil-bridge](crates/ringil-bridge) adapts ROS 2 over Zenoh and Dora
