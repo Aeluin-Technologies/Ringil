@@ -23,7 +23,11 @@ cat "$work/imu.jsonl"
 
 The [thermal rules](crates/ringil-core/ontology/telemetry.gol) classify
 300,000 observations into equal groups. Below −20 °C is cold and 60 °C or
-above is hot. The [IMU rule](crates/ringil-core/ontology/imu.gol) emits
+above is hot. On the ROS path the same GOL module rejects readings held
+for more than 250 ms in the local receiver. That simulation limit uses
+a monotonic clock and says nothing about network transit or PX4 time.
+The offline replay supplies zero queue delay.
+The [IMU rule](crates/ringil-core/ontology/imu.gol) emits
 `First`, `Continuous`, then `Gap` for 4,000, 8,000 and 28,000 µs. The
 fixture also injects zero, an out-of-range Dora timestamp and a duplicate.
 The bridge rejects all three and continues. These are

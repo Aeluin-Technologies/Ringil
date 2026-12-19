@@ -1,6 +1,7 @@
 use ringil_core::{
     Continuity, ImuSample, ImuStamp, ImuVector, Pipeline, Reading, State,
 };
+use std::time::Duration;
 use vision_orchestration::model::ResourceVector;
 
 #[test]
@@ -17,22 +18,26 @@ fn gol_classifies_boundaries_and_fences_replay() -> anyhow::Result<()> {
         (3, 59.99, State::Nominal),
         (4, 60.0, State::Hot),
     ] {
-        let reading = Reading::new(time, celsius)?;
+        let reading = Reading::new(time, celsius, Duration::ZERO)?;
         let event = pipeline.process(reading)?;
         assert_eq!(event.state, expected);
         assert_eq!(event.reading, reading);
         assert!(pipeline.process(reading).is_err());
     }
-    assert!(pipeline.process(Reading::new(2, 0.0)?).is_err());
+    assert!(
+        pipeline
+            .process(Reading::new(2, 0.0, Duration::ZERO)?)
+            .is_err()
+    );
     Ok(())
 }
 
 #[test]
 fn invalid_measurements_cannot_enter_the_pipeline() {
     for value in [f64::NAN, f64::INFINITY, -274.0, 1e30] {
-        assert!(Reading::new(1, value).is_err());
+        assert!(Reading::new(1, value, Duration::ZERO).is_err());
     }
-    assert!(Reading::new(0, 1.0).is_err());
+    assert!(Reading::new(0, 1.0, Duration::ZERO).is_err());
 }
 
 #[test]
@@ -50,8 +55,11 @@ fn classification_is_monotone_across_the_sensor_domain() -> anyhow::Result<()>
     let mut pipeline = Pipeline::start(Pipeline::BUDGET)?;
     let mut previous = 0;
     for (index, centi) in (-27_315..=100_000).enumerate() {
-        let reading =
-            Reading::new(u64::try_from(index)? + 1, f64::from(centi) / 100.0)?;
+        let reading = Reading::new(
+            u64::try_from(index)? + 1,
+            f64::from(centi) / 100.0,
+            Duration::ZERO,
+        )?;
         assert_eq!(reading.millicelsius(), centi * 10);
         let rank = match pipeline.process(reading)?.state {
             State::Cold => 0,
@@ -180,5 +188,21 @@ fn clipping_is_observed_and_invalid_measurements_cannot_advance_time()
             .continuity,
         Continuity::Gap
     );
+    Ok(())
+}
+
+#[test]
+fn expiry_is_local_and_cannot_poison_the_source_clock() -> anyhow::Result<()> {
+    let mut pipeline = Pipeline::start(Pipeline::BUDGET)?;
+    let limit = Duration::from_millis(250);
+    let first = Reading::new(1, -21.0, limit)?;
+    assert_eq!(pipeline.process(first)?.reading.queue_age_ns(), 250_000_000);
+    let expired =
+        Reading::new(u64::MAX, 75.0, limit + Duration::from_nanos(1))?;
+    assert!(pipeline.process(expired).is_err());
+    assert!(Reading::new(2, 75.0, Duration::MAX).is_err());
+    assert!(pipeline.process(first).is_err());
+    let fresh = Reading::new(2, 25.0, Duration::ZERO)?;
+    assert_eq!(pipeline.process(fresh)?.state, State::Nominal);
     Ok(())
 }

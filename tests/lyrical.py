@@ -2,7 +2,6 @@
 
 from contextlib import contextmanager
 import hashlib
-import itertools
 import json
 import logging
 import os
@@ -63,10 +62,19 @@ while data := sock.recv(65536):
 def verify(outputs):
     if any(row.get("id") != "thermal_state" for row in outputs):
         raise ValueError("Unexpected output")
-    states = [data for data, _ in itertools.groupby(row["data"] for row in outputs)]
-    if states != [["Cold"], ["Nominal"], ["Hot"]]:
-        raise ValueError(f"Unexpected transitions {states}")
-    logging.info("Received %d outputs, transitions %s", len(outputs), states)
+    states = [row["data"] for row in outputs]
+    if states != [[state] for state in ("Cold", "Nominal", "Hot") for _ in range(10)]:
+        raise ValueError(f"Unexpected thermal sequence {states}")
+    logging.info("Received all 30 outputs, ten per state in order")
+
+
+def local_telemetry(port):
+    """Keep simulated telemetry on the host without importing collector credentials."""
+    if port is None:
+        return {}
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("Invalid local OTLP port")
+    return dict(OTEL_EXPORTER_OTLP_ENDPOINT=f"http://127.0.0.1:{port}", RUST_LOG="info")
 
 
 def packages(directory):
@@ -122,6 +130,8 @@ def replay(container, directory, binary):
         env = dict(ROS_DOMAIN_ID="42", ZENOH_SESSION_CONFIG_URI=str(session),
                    AMENT_PREFIX_PATH=str(Path("crates/ringil-bridge/tests/fixtures").resolve()),
                    DORA_TEST_WITH_INPUTS=str(ticks), DORA_TEST_WRITE_OUTPUTS_TO=str(output))
+        collector = os.environ.get("RINGIL_LYRICAL_OTLP_PORT")
+        env.update(local_telemetry(int(collector) if collector is not None else None))
         bridge = subprocess.Popen([binary], env=env)
         try:
             channel, _ = listener.accept()

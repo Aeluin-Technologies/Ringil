@@ -42,5 +42,5 @@ fn run(runtime: &tokio::runtime::Runtime) -> Result<()> {
         "analysis",
     ))?;
     let subscription = runtime.block_on(topic.subscribe(&node))?;
-    dora::run(|| topic.latest(&subscription))
+    dora::run(|| subscription.latest())
 }

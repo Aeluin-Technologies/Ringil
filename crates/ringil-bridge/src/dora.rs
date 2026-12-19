@@ -22,7 +22,13 @@ pub fn run(mut latest: impl FnMut() -> Result<Option<Reading>>) -> Result<()> {
         .f64_histogram("ringil.analysis.duration")
         .with_unit("s")
         .build();
+    let queue_age = meter
+        .f64_histogram("ringil.thermal.queue_age")
+        .with_unit("s")
+        .build();
     let mut pipeline = Pipeline::start(Pipeline::BUDGET)?;
+    let constraint =
+        dora_node_api::serde_json::to_string(pipeline.ingress_owner())?;
     let provenance =
         Provenance::new(pipeline.owner(), pipeline.source_hash())?;
     let (mut node, mut events) = DoraNode::init_from_env_force()?;
@@ -46,6 +52,11 @@ pub fn run(mut latest: impl FnMut() -> Result<Option<Reading>>) -> Result<()> {
         let (event, timestamp) = match latest().and_then(|sample| {
             sample
                 .map(|r| {
+                    queue_age.record(
+                        std::time::Duration::from_nanos(r.queue_age_ns())
+                            .as_secs_f64(),
+                        &[],
+                    );
                     let timestamp = i64::try_from(r.timestamp_ns())?;
                     Ok((pipeline.process(r)?, timestamp))
                 })
@@ -71,6 +82,14 @@ pub fn run(mut latest: impl FnMut() -> Result<Option<Reading>>) -> Result<()> {
         }
         let mut metadata = provenance.metadata(&span);
         metadata.insert("timestamp_ns".into(), Parameter::Integer(timestamp));
+        metadata.insert(
+            "constraint_owner".into(),
+            Parameter::String(constraint.clone()),
+        );
+        metadata.insert(
+            "queue_age_ns".into(),
+            Parameter::Integer(event.reading.queue_age_ns().try_into()?),
+        );
         metadata.insert(
             "millicelsius".into(),
             Parameter::Integer(event.reading.millicelsius().into()),

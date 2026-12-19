@@ -16,6 +16,7 @@ scripts share a staging archive so run them sequentially.
 export RINGIL_ROS_CACHE="$(mktemp -d)"
 python3 -B tests/sitl.py
 python3 -B tests/lyrical.py
+RINGIL_TRACE_LYRICAL=1 nix run .#test --accept-flake-config
 python3 -B tests/live.py
 nix run .#test --accept-flake-config -- --trace-sih
 python3 -B tests/px4_native.py
@@ -81,7 +82,37 @@ is not a linear changelog.
 | PX4 native Zenoh | Two sets of 64 finite IMU readings, interrupted by subscription removal for 0.5 s of host time. On one replay the source advanced from 3,708,000 to 4,048,000 µs across the interruption. One gap, then continuous. Disarmed at both checks. | Live PX4 → router → Lyrical, followed by ordered Dora replay into the Rust pipeline. Independent of the live test below. |
 | Live SIH and Dora | 128 live samples through the Lyrical observer and three local processes. Verified provenance and continuity for every response. | Checks every typed SensorCombined field through the output observer. Direct forwarding of native wire bytes remains unqualified. |
 | Router replacement | Terminated the router, waited 1 s, restarted it, waited 2 s and started a fresh observer. All five runs returned zero samples during the next 8 s. | Recovery within the deadline failed. Root cause and longer-term recovery are unknown. |
-| Saturation | In-process Zenoh test injected malformed CDR and 64 readings without draining a depth-one queue. One error and 63 evictions, latest retained. Publisher removal gave 30 ms of silence, then a replacement delivered a valid sample. | Independent of the router-restart test. No radio or hardware fault injected. |
+| Saturation | In-process Zenoh test injected malformed CDR and 64 readings without draining a depth-one queue. One error and 63 evictions, latest retained. Two subsequent samples forced one more eviction. The queued survivor expired after the publisher stopped. After 30 ms of silence, a replacement delivered a valid sample. | Independent of the router-restart test. No radio or hardware fault injected. |
+
+### Thermal admission and publisher loss
+
+The ROS adapter exposes a receive-only subscription. The independent
+[test publisher](../crates/ringil-bridge/tests/transport.rs) supplies the
+expected domain, DDS name, key and REP-2016 hash. Its final queued reading
+at source timestamp 501 was held for at least 260 ms, then submitted to
+Dora before a replacement publisher's fresh reading at timestamp 65.
+Only the latter produced an event. The rejected sample could not advance
+the source watermark. A previously accepted source time still fences replay.
+
+The [telemetry ontology](../crates/ringil-core/ontology/telemetry.gol)
+moves to 2.0.0. `OperationalConstraint.queue_age_ns` replaces the unused
+`max_age_ms` input. The compiled `BoundedAge` invariant admits up to
+250,000,000 ns inclusive. This simulation choice tolerates five nominal
+50 ms timer periods. Tests change the GOL bound, reject a missing constraint
+and check the boundary to one nanosecond. The receiver measures monotonic
+time from entry into the Float64 decoder to dequeue. This excludes earlier
+transport delays, processing and delivery to downstream consumers. It
+provides no guarantee about the age of the source measurement.
+
+With `RINGIL_TRACE_LYRICAL=1`, the local gRPC collector received 300
+`ringil.thermal.tick` spans. The `ringil.thermal.queue_age` histogram
+recorded 30 observations from 2.449 to 53.895 ms. The test requires all
+ten outputs in each state and checks the histogram against the GOL limit.
+Dora outputs include the constraint's `SymbolRef` in `constraint_owner`
+and the measured `queue_age_ns`. The Dora JSONL recorder omits metadata,
+so this experiment verifies output states and OTLP measurements only.
+
+### Live IMU and Dora
 
 The live test uses the [local daemon](https://dora-rs.ai/dora/operations/cli)
 with no coordinator. The first run replaced Dora's configuration wholesale
@@ -120,6 +151,7 @@ with identity checks verified that every source trace ID was distinct.
 | Nix after core extraction | 0.748 | 1.751 | 4.035 |
 | Nix with full IMU samples and two GOL contracts | 0.889 | 1.641 | 3.853 |
 | Full IMU and OTLP with a subsequent Fast DDS codec check | 0.865 | 2.154 | 3.371 |
+| Full IMU after sharing loopback OTLP setup with Lyrical | 0.793 | 6.343 | 8.805 |
 
 Scheduling varied between trials. Their difference does not isolate exporter cost.
 
@@ -185,6 +217,9 @@ This digest is trial-specific. A combined OTLP trial from 2,608,000 to
 3,456,000 µs verified 128 samples with the same two codecs, one GOL
 gap and 384 linked spans. Its ordered SHA-256 was
 `e0fcb71fd0de953cc7371a20128c83d37b6855d74d9f7e34ef1df7eddd061065`.
+The last repeat covered boot times from 1,988,000 to 2,836,000 µs with
+no raw RMW timestamp differences and ordered digest
+`c218caf06c4ada46700b3ed8038a4b8f34f09a7962ca3f31d598540ac449c451`.
 No DDS publisher or participant is required
 for the codec check. Discovery, reliability, delivery via an XRCE agent
 and time synchronization are separate gates.
@@ -249,17 +284,21 @@ to these boundaries.
 - **Contracts.** The domain checks physical limits on temperature,
   finite IMU axes and positive boot stamps. The GOL parser and semantic analyser validate
   embedded, local, effect-free ontologies. The thermal and IMU modules
-  use versions 1.1.0 and 1.2.0 respectively. The perception module has version 1.0.0.
+  use versions 2.0.0 and 1.2.0 respectively. The perception module has version 1.0.0.
   IMU elapsed time now uses unsigned 64-bit microseconds. The
   [local adapter](../crates/ringil-core/src/gol/contract.rs) passes
   compiler-owned expressions through the portable contract decoder at startup.
   Galadril's `validation::Contract::check` evaluates each derivation and
-  the owner invariants for Observation, ImuSample, ImuInterval and Obstacle using bounded scalar
+  the owner invariants for Observation, OperationalConstraint, ImuSample,
+  ImuInterval and Obstacle using bounded scalar
   bindings. Only a false single derivation becomes a Boolean false. A failed
   invariant or unavailable fact rejects the sample. This path accepts no
   external contract, traverses no reference and grants no authorization.
   Enabling the upstream archive feature for its public decoder pulls in
   Cedar and the GOLC wire library. No archive publication is assumed.
+  The pinned security compiler requires approved relationship and Cedar
+  inputs. A local source digest cannot stand in for these authorities or a
+  registry publication pin.
   The exhaustive
   thermal property test covers 127,316 centidegree values. Changes to
   predicates change results, and incompatible versions or operators fail.
@@ -302,9 +341,9 @@ to these boundaries.
   decisions including fallible propagation, and uses executable lines where
   branch counts are unavailable. CRAP is `CC + CC² × (1 − coverage)³`.
   Unmeasured functions and scores above 30 fail the check. The 10–30 band
-  requires review. On ARM64 Darwin, 53 Rust tests and 26 Python tests passed.
-  LLVM covered 3,151 of 3,376 executable lines in crate source trees (93.3%,
-  including inline tests and excluding examples). Of 193 functions, zero were unmapped, 16 scored 10–30,
+  requires review. On ARM64 Darwin, 55 Rust tests and 28 Python tests passed.
+  LLVM covered 3,216 of 3,441 executable lines in crate source trees (93.5%,
+  including inline tests and excluding examples). Of 196 functions, zero were unmapped, 16 scored 10–30,
   and none exceeded 30. The highest score was 26 for the wire class match.
   Review priorities include the binary embedding codec and input error
   handling.
@@ -319,13 +358,13 @@ time only `Pipeline::process` with timer overhead.
 
 | Run | Loop ms | p50 ns | p95 ns | p99 ns | User s | Peak RSS bytes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 849.448 | 2,667 | 3,125 | 4,292 | 0.88 | 16,924,672 |
-| 2 | 821.858 | 2,667 | 2,750 | 2,875 | 0.84 | 16,875,520 |
-| 3 | 820.656 | 2,667 | 2,750 | 2,875 | 0.84 | 16,924,672 |
+| 1 | 992.733 | 3,208 | 3,334 | 4,042 | 1.01 | 16,400,384 |
+| 2 | 984.973 | 3,208 | 3,292 | 3,375 | 1.00 | 16,400,384 |
+| 3 | 987.514 | 3,208 | 3,375 | 3,500 | 1.01 | 16,416,768 |
 
-The previous specialized comparisons at `5ea6a99` took 416–417 ns at p50.
-They skipped additional observation invariants. The new measurements
-include both Boolean evaluations and the full owner contract.
+The earlier measurement with just the Observation predicates was 2,667 ns
+at p50. These runs also check the operational invariant with zero simulated
+queue delay. The separate live ROS experiment measures actual queue delays.
 
 These measurements exclude transport, camera and GPU latency. The bridge
 uses bounded queues. Arrow output serialization and inference still
