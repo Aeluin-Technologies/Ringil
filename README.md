@@ -1,8 +1,13 @@
 # Ringil
 
-Ringil analyses robotics telemetry locally. The current qualification target
-is a single simulated vehicle. PX4 retains responsibility for flight control
-and failsafes. Ringil has no flight command output in the analytics dataflow.
+Ringil analyses robotics telemetry locally. **Phase one covers offline replay
+and isolated simulation with one disarmed vehicle.** PX4 retains flight control
+and failsafes. The analytics dataflow has no flight command output.
+Hardware and production use remain unqualified.
+
+See the [phase report and remaining work](docs/phase-one.md), the
+[qualification record](docs/qualification.md) and the
+[engineering skill](.agents/skills/ringil-engineering/SKILL.md).
 
 ## Run locally
 
@@ -21,7 +26,8 @@ DORA_TEST_WRITE_OUTPUTS_TO="$work/imu.jsonl" \
 cat "$work/imu.jsonl"
 ```
 
-The [thermal rules](crates/ringil-core/ontology/telemetry.gol) classify
+Run these commands from the repository root with the default Cargo target
+directory. The [thermal rules](crates/ringil-core/ontology/telemetry.gol) classify
 300,000 observations into equal groups. Below −20 °C is cold and 60 °C or
 above is hot. On the ROS path the same GOL module rejects readings held
 for more than 250 ms in the local receiver. That simulation limit uses
@@ -55,8 +61,8 @@ The observer verifies both GOL symbols, the source digest, all six axes,
 the sensor times, integration windows, calibration counters, clipping masks
 and derived states on every event. The `--imu` input now requires a 52-byte
 `sensor_combined_cdr` Arrow UInt8 array with the pinned `ros_type_hash`
-metadata. The scalar `imu_time_us` fixture has been replaced. Only the
-typed Lyrical route has passed. The [raw wire check](docs/qualification.md#imu-wire-contract)
+metadata. Only the typed Lyrical route has passed.
+The [raw wire check](docs/qualification.md#imu-wire-contract)
 and router replacement remain open. No PX4 command is sent by these nodes.
 
 The standard tests decode the [reference clip](crates/ringil-perception/tests/test_sample.mp4)
@@ -82,7 +88,10 @@ nix run .#test --accept-flake-config -- --camera /path/to/yolo26s.onnx
   Arrow, evaluates an ONNX detector and tracks obstacles. Each output
   batch passes the [perception contract](crates/ringil-core/ontology/perception.gol)
   before publication. This process runs separately
-  from the flight controller. Optional embedding extraction defaults to off.
+  from the flight controller. The executable requires an absolute
+  `MODEL_DIR` and an explicit `ORT_DYLIB_PATH`. The library takes the
+  directory in `InstinctPipeline::new` and borrows images via `process_camera`.
+  Optional embedding extraction defaults to off.
 - [ringil-communication](crates/ringil-communication) uses versioned
   Passerelle contracts. Its messaging layer is outside the PX4 experiment.
 - [NixOS profiles](flake.nix) separate development, simulation and
