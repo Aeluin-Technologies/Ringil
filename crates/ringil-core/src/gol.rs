@@ -97,50 +97,8 @@ impl Rules {
 
 pub const IMU_SOURCE: &str = include_str!("../ontology/imu.gol");
 
-pub struct ImuRules {
-    gap: Condition,
-    pub(super) checks: Contract,
-}
-
-impl ImuRules {
-    pub fn compile(source: &str) -> Result<Self> {
-        let project = checked("imu.gol", source)?;
-        let module =
-            ModuleVersion::new("ringil.imu".parse()?, Version::new(1, 1, 0));
-        let owner = module.reference("ImuInterval".parse()?);
-        let (gap, limit) = threshold(
-            &project,
-            &owner,
-            "elapsed_us",
-            "Gap",
-            "interrupted",
-            BinaryOp::GreaterEqual,
-        )?;
-        ensure!(limit > 0, "nonpositive sample gap");
-        Ok(Self {
-            gap,
-            checks: invariants(&project, &owner, &["Gap"])?,
-        })
-    }
-
-    pub fn interrupted(&self, boot_us: u64, elapsed: u64) -> Result<bool> {
-        let owner = self.checks.owner();
-        let time = ("boot_time_us", Scalar::U64(boot_us));
-        let interval = ("elapsed_us", Scalar::U64(elapsed));
-        let gap = self.gap.evaluate(&Facts {
-            owner,
-            fields: &[time, interval],
-        })?;
-        self.checks.check(
-            &Facts {
-                owner,
-                fields: &[time, interval, ("interrupted", Scalar::Bool(gap))],
-            },
-            Limits::default(),
-        )?;
-        Ok(gap)
-    }
-}
+mod imu;
+pub(crate) use imu::ImuRules;
 
 fn checked(filename: &str, source: &str) -> Result<Project> {
     let tree = parse_source(filename, source)?;
@@ -156,14 +114,12 @@ fn checked(filename: &str, source: &str) -> Result<Project> {
     Ok(project)
 }
 
-fn threshold(
-    project: &Project,
+fn derivation<'a>(
+    project: &'a Project,
     owner: &SymbolRef,
-    input: &str,
     name: &str,
     output: &str,
-    op: BinaryOp,
-) -> Result<(Condition, i128)> {
+) -> Result<&'a galadril_ontology::QualifiedName> {
     let module = project
         .modules()
         .get(owner.key().ontology())
@@ -176,9 +132,21 @@ fn threshold(
         &rule.target.owner == owner && rule.target.name.as_str() == output,
         "unbound output"
     );
+    Ok(&rule.value.expression.definition)
+}
+
+fn threshold(
+    project: &Project,
+    owner: &SymbolRef,
+    input: &str,
+    name: &str,
+    output: &str,
+    op: BinaryOp,
+) -> Result<(Condition, i128)> {
+    let definition = derivation(project, owner, name, output)?;
     let checked = project
         .expressions()
-        .get(&rule.value.expression.definition)
+        .get(definition)
         .context("missing expression")?;
     let Value::Binary(left, rest) = &checked.value else {
         bail!("expected comparison")
@@ -209,10 +177,7 @@ fn threshold(
         },
         _ => bail!("expected a constant threshold"),
     };
-    Ok((
-        Condition::new(project, owner, &rule.value.expression.definition)?,
-        threshold,
-    ))
+    Ok((Condition::new(project, owner, definition)?, threshold))
 }
 
 #[cfg(test)]

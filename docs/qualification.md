@@ -19,6 +19,7 @@ python3 -B tests/lyrical.py
 python3 -B tests/live.py
 nix run .#test --accept-flake-config -- --trace-sih
 python3 -B tests/px4_native.py
+python3 -B tests/px4_native.py --strict-wire
 python3 -B tests/px4_native.py --router-restart
 ```
 
@@ -26,19 +27,19 @@ python3 -B tests/px4_native.py --router-restart
 [Dora CLI 1.2.0](https://github.com/dora-rs/dora/releases/tag/v1.2.0)
 on ARM64 Darwin or Linux. It accepts a matching local `DORA_BIN` or obtains
 the pinned archive with `gh`. Two Unix sockets in a private directory carry
-boot times to the source and receive results from the observer. The
+52-byte SensorCombined messages to the source and receive results from the observer. The
 [simulation adapter](../crates/ringil-bridge/examples/sih.rs) has no Docker,
 ROS or flight controller interface. The standard test app builds it with
 the bridge. Use the normal uninstrumented binaries for timing runs.
 
-The final command currently **fails**. CI runs that trial on manual dispatch
-and preserves its exit status. Missing artifacts and changed checksums are
+The final two commands currently **fail**. Run each independently. On manual
+dispatch CI attempts both trials and fails if either does. Missing artifacts and changed checksums are
 errors. Network access is required for acquisition. The simulator containers
 use `--network none`, no host mounts, no exported ports, dropped capabilities,
 no new privileges, and memory and PID limits. Lyrical's temperature trial
 uses a transient host loopback socket and Docker stdio to connect to the
-container router. The PX4 trial passes only the measurement log back to the
-host. Use an isolated test host. Local peers are not authenticated by this
+container router. The PX4 trial sends bounded telemetry and diagnostics back to the
+host through Docker stdio. Use an isolated test host. Local peers are not authenticated by this
 setup. No hardware, fleet network or Galadril link belongs in this test.
 
 ## PX4 release and upstream comparison
@@ -78,8 +79,8 @@ is not a linear changelog.
 | uXRCE-DDS reference | 1.18.0 reported the UDP client running, disconnected from 127.0.0.1 port 8888, time sync false. IMU advanced from 3,440,000 to 5,496,000 µs. Disarmed, failsafe false, clean exit. | No agent, no DDS-to-ROS delivery. A preflight heading warning appeared in diagnostics. |
 | Lyrical to Ringil | Three independent 10 Hz Float64 publishers at −25, 18 and 64 °C produced 30 outputs in order, Cold → Nominal → Hot, including publisher recreation. | Real ROS and Zenoh, Dora integration harness with 20 Hz ticks. No deployed Dora daemon. |
 | PX4 native Zenoh | Two sets of 64 finite IMU readings, interrupted by subscription removal for 0.5 s of host time. On one replay the source advanced from 3,708,000 to 4,048,000 µs across the interruption. One gap, then continuous. Disarmed at both checks. | Live PX4 → router → Lyrical, followed by ordered Dora replay into the Rust pipeline. Independent of the live test below. |
-| Live SIH and Dora | 128 live samples through the Lyrical observer and three local processes. Verified provenance and continuity for every response. | Includes the boot time only. Raw accelerometer and gyro vectors are validated in the ROS probe. |
-| Router replacement | Terminated the router, waited 1 s, restarted it, waited 2 s and started a fresh observer. All three runs returned zero samples during the next 8 s. | Recovery within the deadline failed. Root cause and longer-term recovery are unknown. |
+| Live SIH and Dora | 128 live samples through the Lyrical observer and three local processes. Verified provenance and continuity for every response. | Checks every typed SensorCombined field through the output observer. Direct forwarding of native wire bytes remains unqualified. |
+| Router replacement | Terminated the router, waited 1 s, restarted it, waited 2 s and started a fresh observer. All five runs returned zero samples during the next 8 s. | Recovery within the deadline failed. Root cause and longer-term recovery are unknown. |
 | Saturation | In-process Zenoh test injected malformed CDR and 64 readings without draining a depth-one queue. One error and 63 evictions, latest retained. Publisher removal gave 30 ms of silence, then a replacement delivered a valid sample. | Independent of the router-restart test. No radio or hardware fault injected. |
 
 The live test uses the [local daemon](https://dora-rs.ai/dora/operations/cli)
@@ -91,7 +92,7 @@ only IPv4 loopback endpoints. The PX4 router runs in its own network namespace.
 The Nix service uses the same overlay and mounts its immutable graph inside
 the writable runtime directory. Its systemd unit has only been checked statically.
 
-On an uninstrumented trial the probe reported 2,276,000 µs before removing the
+In an earlier clock-only trial the probe reported 2,276,000 µs before removing the
 subscription and 2,628,000 µs after restoring it. The bridge reported
 exactly one gap. All three Dora processes exited successfully. The source
 link used the reliable daemon path after its direct startup handshake
@@ -108,8 +109,8 @@ endpoint and checks the parent IDs received from the source, bridge and
 observer. It never imports ambient OTLP credentials or external endpoints
 into the dataflow. The trace starts at the Unix socket reader. It covers
 neither the ROS subscriber nor PX4. With export enabled, each trial delivered
-128 local round trips, one GOL gap and all 384 expected spans. The three
-Nix trials also checked that every source trace ID was distinct.
+128 local round trips, one GOL gap and all 384 expected spans. The Nix trials
+with identity checks verified that every source trace ID was distinct.
 
 | Trial | p50 (ms) | p95 (ms) | p99 (ms) |
 | --- | ---: | ---: | ---: |
@@ -117,8 +118,76 @@ Nix trials also checked that every source trace ID was distinct.
 | Nix with trace identity checks | 0.761 | 1.761 | 3.738 |
 | Nix with per-message clock checks | 0.733 | 2.008 | 3.795 |
 | Nix after core extraction | 0.748 | 1.751 | 4.035 |
+| Nix with full IMU samples and two GOL contracts | 0.889 | 1.641 | 3.853 |
+| Full IMU and OTLP with a subsequent Fast DDS codec check | 0.865 | 2.154 | 3.371 |
 
 Scheduling varied between trials. Their difference does not isolate exporter cost.
+
+### IMU wire contract
+
+The pinned [SensorCombined definition](https://github.com/PX4/px4_msgs/blob/e0aa3ab6a4415c6208d700256f9dd839982bd7a7/msg/SensorCombined.msg)
+maps to a fixed 48-byte body preceded by a four-byte little-endian CDR
+header. The test verifies the generated ROS identity before starting PX4.
+Two independent raw trials (the initial probe and `--strict-wire`)
+observed **76 bytes** on the first raw sample in Lyrical. Both stopped
+before any raw payload crossed the simulation boundary. The pinned
+[uORB publisher](https://github.com/PX4/PX4-Autopilot/blob/48837227a15fb0e115cdaf6c1315f61d68d02f34/src/modules/zenoh/publishers/uorb_publisher.hpp)
+passes `os.m_size` to publish after initializing it with a safety margin.
+This is consistent with the size discrepancy. The extra bytes have no
+contract here. Ringil never truncates the wire frame or infers fields
+from the excess. Native forwarding is blocked pending upstream resolution
+and a successful repeat of the strict check.
+
+For the typed trial, the ROS subscriber receives a generated `SensorCombined`
+object. Lyrical serializes it and the probe independently checks every
+field against that representation before releasing 52 bytes per sample.
+The [Dora input](../crates/ringil-bridge/src/imu.rs) accepts only
+`sensor_combined_cdr` with that exact non-null UInt8 length and the pinned
+`ros_type_hash`. It uses Dora's CDR decoder. It rejects the relative-time
+sentinel, arithmetic overflow and either timestamp outside the positive
+signed metadata range before committing a sample. Applying the message's
+signed accelerometer offset recovers its own sampling time in the same
+boot epoch. It does not convert clocks or supply EKF2 inputs.
+
+The [GOL rules](../crates/ringil-core/ontology/imu.gol) require positive
+integration windows and three-bit clipping masks. The Rust domain rejects
+nonfinite axes. One worker ticket covers sample checks, clipping and gap
+evaluation. Invalid facts leave the accepted timestamp unchanged. A clipped
+measurement remains visible as a diagnostic and increments
+`ringil.imu.clipped`. All 64 mask pairs and modified GOL predicates were
+tested. The observer checks `gol_owner`, `sample_owner`, source digest,
+both sensor times, six axes, two integration periods, masks, calibration
+counters, derived clipping and continuity against every source frame.
+
+In the latest replacement trial a new observer received zero samples
+during the eight-second window. The replacement process was running
+and accepted TCP connections on 127.0.0.1:7447 before and after the
+window. Independent uORB readings advanced from 2,076,000 to 17,724,000 µs,
+bracketing the original 128 samples (2,904,000 to 3,752,000 µs).
+Both PX4 status checks reported disarmed and the simulator shut down
+cleanly. The failed observation remains a failed test. An open TCP port
+does not establish that the PX4 session, discovery or routing recovered.
+
+The full uninstrumented trial saw boot times from 3,396,000 to 4,236,000 µs.
+The 64th and 65th samples were 3,648,000 and 3,984,000 µs. A single gap
+was followed by continuity. Local round trips were 0.753, 1.767 and
+5.422 ms at p50, p95 and p99. All 128 RMW source timestamp integers matched
+the boot numbers, as they did in the separate OTLP run (3,412,000 to
+4,256,000 µs). The earlier table's first four timing trials used only
+timestamps. The two payload sizes and validations differ.
+
+After PX4 exited, the same ARM64 Lyrical image loaded `rmw_fastrtps_cpp`
+9.4.10 with Fast DDS 3.6.2 and Fast CDR 2.3.6. Its offline codec decoded
+and re-encoded all 128 typed samples byte-for-byte. The host independently
+checked their ordered SHA-256
+`ae999b4a78b3d0b5055ec4200edbda6bc8b07dd78bad28a844029547e5ed91ba`.
+This digest is trial-specific. A combined OTLP trial from 2,608,000 to
+3,456,000 µs verified 128 samples with the same two codecs, one GOL
+gap and 384 linked spans. Its ordered SHA-256 was
+`e0fcb71fd0de953cc7371a20128c83d37b6855d74d9f7e34ef1df7eddd061065`.
+No DDS publisher or participant is required
+for the codec check. Discovery, reliability, delivery via an XRCE agent
+and time synchronization are separate gates.
 
 The reference needs [Fast DDS 3.6.x and Micro XRCE Agent 3.0.2](https://docs.px4.io/main/en/middleware/uxrce_dds)
 with `CONFIG_UXRCE_DDS_CLIENT_USE_DDS_V3=y`. The upstream default is off.
@@ -139,8 +208,10 @@ extrema of the raw integer difference. On the instrumented run, all 128
 RMW source timestamps numerically matched the boot microseconds from
 2,928,000 through 3,776,000. Both extrema were zero. This does not
 establish a common epoch, synchronized ROS time or one-way latency.
-Only the boot time enters the analysis. The host rejects ambiguous clock
-frames and limits simulator diagnostics to 64 KiB per trial.
+The GOL interval uses only boot time. The full IMU adapter separately
+checks the accelerometer's signed offset in that boot epoch. The host
+rejects malformed or repeated CDR frames and limits simulator diagnostics
+to 64 KiB per trial.
 The [publisher](https://github.com/PX4/PX4-Autopilot/blob/48837227a15fb0e115cdaf6c1315f61d68d02f34/src/modules/zenoh/publishers/zenoh_publisher.cpp)
 uses the PX4 high-resolution clock. Battery temperature was NaN in SIH, so
 the thermal scenario uses its own explicit ROS publisher.
@@ -168,22 +239,22 @@ The [runtime dependency check](../tools/test_architecture.py) inspects
 workspace pins and the resolved Cargo tree of `ringil-core`. The bridge
 and perception binaries share this crate without depending on each other.
 The [Dora adapter](../crates/ringil-dora) owns the wire envelope and
-telemetry integration. All 15 core tests also passed independently with
-`cargo test --locked --offline -p ringil-core` using cached dependencies.
+telemetry integration. The workspace test suite includes the core unit and
+integration tests.
 
 The engineering, ontology, distributed pipelines, observability, security,
 property testing, performance and code quality guidance from Galadril maps
 to these boundaries.
 
-- **Contracts.** The domain accepts finite readings within physical bounds
-  and positive boot stamps. The GOL parser and semantic analyser validate
+- **Contracts.** The domain checks physical limits on temperature,
+  finite IMU axes and positive boot stamps. The GOL parser and semantic analyser validate
   embedded, local, effect-free ontologies. The thermal and IMU modules
-  have version 1.1.0. The perception module has version 1.0.0.
+  use versions 1.1.0 and 1.2.0 respectively. The perception module has version 1.0.0.
   IMU elapsed time now uses unsigned 64-bit microseconds. The
   [local adapter](../crates/ringil-core/src/gol/contract.rs) passes
   compiler-owned expressions through the portable contract decoder at startup.
   Galadril's `validation::Contract::check` evaluates each derivation and
-  the owner invariants for Observation, ImuInterval and Obstacle using bounded scalar
+  the owner invariants for Observation, ImuSample, ImuInterval and Obstacle using bounded scalar
   bindings. Only a false single derivation becomes a Boolean false. A failed
   invariant or unavailable fact rejects the sample. This path accepts no
   external contract, traverses no reference and grants no authorization.
@@ -198,8 +269,8 @@ to these boundaries.
   `vision-orchestration::Supervisor`. Every settled ticket releases the
   worker. Only a validated result advances the watermark. These are admission budgets, distinct from systemd limits.
   ROS supplies the latest reading through a callable input port. Dora
-  delivers timer events and Arrow data. The IMU port accepts a nonzero
-  `ImuStamp` independently of the observer's ROS middleware. A reboot
+  delivers timer events and Arrow data. The IMU port accepts a typed
+  `ImuSample` independently of the observer's ROS middleware. A reboot
   requires a new stream. A duplicate or regressing timestamp cannot reset it.
   Ringil owns the observation loop. Galadril's
   [pipeline package](https://github.com/Aeluin-Technologies/Galadril/tree/f7a228e171809e00965dfffd974b85db341f2195/platform/pipeline)
@@ -209,7 +280,7 @@ to these boundaries.
 - **Observability.** Dora metadata carries the Galadril `SymbolRef` in
   `gol_owner`, source SHA-256 and event time. The observer decodes that
   reference with the pinned Rust crate and checks `ringil.imu` version
-  1.1.0 and `ImuInterval`. Dora integer metadata is signed. The adapter
+  1.2.0 with `ImuInterval` and `ImuSample`. Dora integer metadata is signed. The adapter
   rejects values above `i64::MAX` before advancing a stream.
   The test JSONL format omits custom metadata. The hash identifies source
   bytes and does not authenticate a publisher. The shared telemetry crate
@@ -220,7 +291,7 @@ to these boundaries.
   accepts a single W3C version 00 parent within a 1,024-byte envelope,
   strips vendor state and baggage, and starts a fresh span for invalid
   input. Trace identity grants no authority. The [replay test](../crates/ringil-bridge/tests/otlp.rs)
-  checks six spans, three rejected samples, one gap, four correlated warnings
+  checks six spans, three rejected samples, one gap, one clipped reading, four correlated warnings
   and one malformed carrier at the actual gRPC boundary. The live test
   separately checks propagation through the Dora daemon. Export under
   prolonged collector loss and durable provenance exchange remain unqualified.
@@ -231,9 +302,9 @@ to these boundaries.
   decisions including fallible propagation, and uses executable lines where
   branch counts are unavailable. CRAP is `CC + CC² × (1 − coverage)³`.
   Unmeasured functions and scores above 30 fail the check. The 10–30 band
-  requires review. On ARM64 Darwin, 50 Rust tests and 23 Python tests passed.
-  LLVM covered 2,977 of 3,206 executable lines in crate source trees (92.9%,
-  including inline tests and excluding examples). Of 186 functions, zero were unmapped, 15 scored 10–30,
+  requires review. On ARM64 Darwin, 53 Rust tests and 26 Python tests passed.
+  LLVM covered 3,151 of 3,376 executable lines in crate source trees (93.3%,
+  including inline tests and excluding examples). Of 193 functions, zero were unmapped, 16 scored 10–30,
   and none exceeded 30. The highest score was 26 for the wire class match.
   Review priorities include the binary embedding codec and input error
   handling.
@@ -452,7 +523,7 @@ the overlay's TensorRT ABI.
    recovery path before installation. The EFI monitor now stops analytics
    on policy violation. It cannot wipe storage. Check read-only boot updates,
    secure boot, key handling and recovery separately. No system was activated.
-3. Reproduce both transports on pinned builds with receiver-only policies,
+3. Require exact native CDR lengths and reproduce both transports on pinned builds with receiver-only policies,
    authorized source identity, bounded recovery under router or agent loss,
    clock drift and reboot tests, and sustained live Dora capture under load. Test isolation from
    a compromised analytics process and confirm the flight controller

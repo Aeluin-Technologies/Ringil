@@ -1,4 +1,6 @@
-use ringil_core::{Pipeline, Reading, State};
+use ringil_core::{
+    Continuity, ImuSample, ImuStamp, ImuVector, Pipeline, Reading, State,
+};
 use vision_orchestration::model::ResourceVector;
 
 #[test]
@@ -63,27 +65,120 @@ fn classification_is_monotone_across_the_sensor_domain() -> anyhow::Result<()>
     Ok(())
 }
 
+fn synchronized(time: u64) -> anyhow::Result<ImuSample> {
+    let stamp = ImuStamp::new(time)?;
+    let vector = ImuVector {
+        xyz: [0.0, -0.5, 1.25],
+        integration_us: 4000,
+        clipped_axes: 0,
+        calibration_count: 7,
+    };
+    Ok(ImuSample {
+        stamp,
+        acceleration_stamp: stamp,
+        gyro_rad_s: vector,
+        acceleration_m_s2: vector,
+    })
+}
+
 #[test]
 fn imu_clock_is_monotone_and_separate_from_wall_time() -> anyhow::Result<()> {
-    use ringil_core::{Continuity, ImuStamp};
     let mut pipeline = Pipeline::start_imu(Pipeline::BUDGET)?;
     assert!(ImuStamp::new(0).is_err());
-    assert_eq!(pipeline.observe(ImuStamp::new(4_000)?)?, Continuity::First);
     assert_eq!(
-        pipeline.observe(ImuStamp::new(23_999)?)?,
+        pipeline.process(synchronized(4_000)?)?.continuity,
+        Continuity::First
+    );
+    assert_eq!(
+        pipeline.process(synchronized(23_999)?)?.continuity,
         Continuity::Continuous
     );
-    assert!(pipeline.observe(ImuStamp::new(23_999)?).is_err());
-    assert!(pipeline.observe(ImuStamp::new(1)?).is_err());
-    assert_eq!(pipeline.observe(ImuStamp::new(43_999)?)?, Continuity::Gap);
+    assert!(pipeline.process(synchronized(23_999)?).is_err());
+    assert!(pipeline.process(synchronized(1)?).is_err());
+    assert_eq!(
+        pipeline.process(synchronized(43_999)?)?.continuity,
+        Continuity::Gap
+    );
     Ok(())
 }
 
 #[test]
 fn imu_intervals_keep_the_full_boot_domain() -> anyhow::Result<()> {
-    use ringil_core::{Continuity, ImuStamp};
     let mut pipeline = Pipeline::start_imu(Pipeline::BUDGET)?;
-    assert_eq!(pipeline.observe(ImuStamp::new(1)?)?, Continuity::First);
-    assert_eq!(pipeline.observe(ImuStamp::new(u64::MAX)?)?, Continuity::Gap);
+    assert_eq!(
+        pipeline.process(synchronized(1)?)?.continuity,
+        Continuity::First
+    );
+    assert_eq!(
+        pipeline.process(synchronized(u64::MAX)?)?.continuity,
+        Continuity::Gap
+    );
+    Ok(())
+}
+
+#[test]
+fn clipping_is_observed_and_invalid_measurements_cannot_advance_time()
+-> anyhow::Result<()> {
+    let mut pipeline = Pipeline::start_imu(Pipeline::BUDGET)?;
+    let vector = synchronized(4000)?.gyro_rad_s;
+    let sample = |time, gyro, acceleration| -> anyhow::Result<ImuSample> {
+        Ok(ImuSample {
+            stamp: ImuStamp::new(time)?,
+            gyro_rad_s: gyro,
+            acceleration_m_s2: acceleration,
+            acceleration_stamp: ImuStamp::new(time - 10)?,
+        })
+    };
+    for bad in [
+        ImuVector {
+            integration_us: 0,
+            ..vector
+        },
+        ImuVector {
+            clipped_axes: 8,
+            ..vector
+        },
+        ImuVector {
+            xyz: [0.0, f32::NAN, 1.0],
+            ..vector
+        },
+        ImuVector {
+            xyz: [f32::INFINITY, 0.0, 0.0],
+            ..vector
+        },
+    ] {
+        assert!(pipeline.process(sample(20000, bad, vector)?).is_err());
+        assert!(pipeline.process(sample(20000, vector, bad)?).is_err());
+    }
+    let first = pipeline.process(sample(4000, vector, vector)?)?;
+    assert_eq!(first.continuity, Continuity::First);
+    assert!(!first.clipped);
+    let mut time = 4000;
+    for gyro in 0..=7 {
+        for accel in 0..=7 {
+            time += 4000;
+            let reading = sample(
+                time,
+                ImuVector {
+                    clipped_axes: gyro,
+                    ..vector
+                },
+                ImuVector {
+                    clipped_axes: accel,
+                    ..vector
+                },
+            )?;
+            let result = pipeline.process(reading)?;
+            assert_eq!(result.continuity, Continuity::Continuous);
+            assert_eq!(result.clipped, gyro != 0 || accel != 0);
+            assert!(pipeline.process(reading).is_err());
+        }
+    }
+    assert_eq!(
+        pipeline
+            .process(sample(time + 20000, vector, vector)?)?
+            .continuity,
+        Continuity::Gap
+    );
     Ok(())
 }

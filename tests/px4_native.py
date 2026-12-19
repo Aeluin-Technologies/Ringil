@@ -14,6 +14,7 @@ import tempfile
 import urllib.request
 import zipfile
 
+from px4_observer import SIZE, inspect_cdr
 from lyrical import IMAGE, SETUP, packages
 
 REV = "48837227a15fb0e115cdaf6c1315f61d68d02f34"
@@ -40,26 +41,44 @@ export CC=gcc CXX=g++
 cmake -S px4_msgs -B build -DCMAKE_INSTALL_PREFIX=/tmp/ros >/tmp/config.log
 cmake --build build --parallel 2 --target install >/tmp/build.log
 source /tmp/ros/share/px4_msgs/local_setup.bash
-grep RIHS /tmp/ros/share/px4_msgs/msg/SensorCombined.json
+grep -F "$IMU_HASH" /tmp/ros/share/px4_msgs/msg/SensorCombined.json
 export PX4_SIM_MODEL=sihsim_quadx PX4_ROS2_MIDDLEWARE=zenoh
 export PX4_ZENOH_LOCATOR=tcp/127.0.0.1:7447
-(sleep 4; printf 'ver all\nzenoh status\ncommander status\n'; sleep 23; printf 'commander status\nshutdown\n') |
+(
+  sleep 4
+  printf 'ver all\nzenoh status\ncommander status\n'
+  if [[ "$RESTART" == 1 ]]; then printf 'listener sensor_combined 1\n'; fi
+  sleep 23
+  if [[ "$RESTART" == 1 ]]; then printf 'listener sensor_combined 1\n'; fi
+  printf 'commander status\nshutdown\n'
+) |
   timeout 36 /opt/px4/bin/px4 >/tmp/px.log 2>&1 &
 fw=$!
 sleep 5
 echo "Reading before interruption" >&2
 python3 -u px4_observer.py
+observer_status=0
 if [[ "$RESTART" == 1 ]]; then
-kill -TERM "$router"
-wait "$router" || test "$?" -eq 143
-sleep 1
-/opt/ros/lyrical/lib/rmw_zenoh_cpp/rmw_zenohd >/tmp/restart.log 2>&1 &
-sleep 2
-echo "Reading after router restart" >&2
-python3 -u px4_observer.py
+  kill -TERM "$router"
+  wait "$router" || test "$?" -eq 143
+  sleep 1
+  /opt/ros/lyrical/lib/rmw_zenoh_cpp/rmw_zenohd >/tmp/restart.log 2>&1 &
+  replacement=$!
+  sleep 2
+  check_replacement() {
+    kill -0 "$replacement"
+    python3 -c 'import socket; socket.create_connection(("127.0.0.1",7447),0.2).close()'
+    echo "replacement accepting $1"
+  }
+  check_replacement before
+  echo "Reading after router restart" >&2
+  python3 -u px4_observer.py || observer_status=$?
+  check_replacement after
 fi
 wait "$fw"
-grep -E 'PX4 git-hash|\[zenoh\] Connected|uORB sensor_combined|\[commander\] Disarmed|Exiting NOW' /tmp/px.log
+grep -E 'PX4 git-hash|\[zenoh\] Connected|uORB sensor_combined|\[commander\] Disarmed|^ +timestamp:|Exiting NOW' /tmp/px.log
+if [[ "$observer_status" != 0 ]]; then exit "$observer_status"; fi
+RMW_IMPLEMENTATION=rmw_fastrtps_cpp python3 -c 'from px4_observer import check_fastdds; check_fastdds()'
 """
 
 
@@ -120,41 +139,54 @@ def bundle(cache):
 
 
 MAX_DIAGNOSTICS = 64 * 1024
-CLOCK_FRAME = re.compile(r'\{"boot_us": ?([1-9][0-9]{0,18})\}\n?')
+IMU_FRAME = re.compile(r'\{"imu_cdr": ?"([0-9a-f]{%d})"\}\n?' % (SIZE * 2))
 
 
 def consume(lines, on_sample=None):
-    """Pass only verified scalar timestamps across the simulation boundary."""
+    """Reject malformed or replayed telemetry before forwarding any bytes."""
     remaining = MAX_DIAGNOSTICS
     evidence = []
-    stamps = []
+    samples = []
+    previous = 0
     for line in lines:
-        if line.startswith('{"boot_us"'):
-            frame = CLOCK_FRAME.fullmatch(line)
+        if line.startswith(('{"imu_cdr"', '{"boot_us"')):
+            frame = IMU_FRAME.fullmatch(line)
             if frame is None:
-                raise ValueError("Invalid source clock frame")
-            stamp = int(frame.group(1))
-            if stamp >= 2**63:
-                raise ValueError("Invalid source clock")
-            if len(stamps) >= 256 or (stamps and stamp <= stamps[-1]):
+                raise ValueError("Invalid IMU frame")
+            raw = bytes.fromhex(frame.group(1))
+            stamp = inspect_cdr(raw)
+            if len(samples) >= 256 or stamp <= previous:
                 raise ValueError("Out-of-order or excess telemetry")
             if on_sample:
-                on_sample(stamp)
-            stamps.append(stamp)
+                on_sample(raw)
+            samples.append(raw)
+            previous = stamp
         else:
             remaining -= len(line.encode("utf-8"))
             if remaining < 0:
                 raise ValueError("SIH diagnostic limit exceeded")
             logging.info("%s", line.rstrip())
             evidence.append(line)
-    return "".join(evidence), stamps
+    return "".join(evidence), samples
 
 
-def capture(archive, restart, on_sample=None):
+def verify_recovery(log, first, last):
+    """Distinguish a missing subscriber stream from a stalled SIH or closed TCP port."""
+    stamps = tuple(map(int, re.findall(r"^ +timestamp: (\d+) ", log, re.M)))
+    checks = re.findall(r"^replacement accepting (before|after)$", log, re.M)
+    if checks != ["before", "after"] or log.count("[commander] Disarmed") != 2 or "Exiting NOW." not in log:
+        raise ValueError("Missing recovery diagnostics")
+    if len(stamps) != 2 or not 0 < stamps[0] < first <= last < stamps[1]:
+        raise ValueError("SIH clock did not bracket captured telemetry")
+    return stamps
+
+
+def capture(archive, restart, on_sample=None, *, strict_wire=False):
     command = [
         "docker", "run", "--rm", "-i", "--network", "none", "--cap-drop",
         "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "128",
-        "--memory", "1100m", "-e", f"RESTART={int(restart)}", "--platform", "linux/arm64", IMAGE,
+        "--memory", "1100m", "-e", f"RESTART={int(restart)}", "-e", f"STRICT_WIRE={int(strict_wire)}",
+        "-e", f"IMU_HASH={IMU_HASH}", "--platform", "linux/arm64", IMAGE,
         "bash", "-ec", SETUP + RUN,
     ]
     with archive.open("rb") as stream, ThreadPoolExecutor(max_workers=1) as executor:
@@ -162,41 +194,49 @@ def capture(archive, restart, on_sample=None):
             try:
                 lines = iter(lambda: process.stdout.readline(MAX_DIAGNOSTICS + 1), "")
                 result = executor.submit(consume, lines, on_sample)
-                log, stamps = result.result(timeout=160)
-                if process.wait(timeout=10):
-                    raise RuntimeError(f"PX4 experiment exited with status {process.returncode}")
+                log, samples = result.result(timeout=160)
+                status = process.wait(timeout=10)
+                if restart and samples:
+                    times = verify_recovery(log, inspect_cdr(samples[0]), inspect_cdr(samples[-1]))
+                    logging.info("Simulator IMU advanced from %d to %d us during recovery trial", *times)
+                if status:
+                    raise RuntimeError(f"PX4 experiment exited with status {status}")
             finally:
                 if process.poll() is None:
                     process.kill()
                     process.wait()
-    for expected in [f"PX4 git-hash: {REV}", "[zenoh] Connected", "[commander] Disarmed",
+    digest = hashlib.sha256(b"".join(samples)).hexdigest()
+    for expected in [f"Fast DDS codec samples={len(samples)} sha256={digest}",
+                     f"PX4 git-hash: {REV}", "[zenoh] Connected", "[commander] Disarmed",
                      "Exiting NOW", f'"hash_string": "{IMU_HASH}"',
                      f"42/fmu/out/sensor_combined/px4_msgs::msg::dds_::SensorCombined_/{IMU_HASH}"]:
         if expected not in log:
             raise ValueError(f"Missing evidence {expected}")
-    if len(stamps) != (256 if restart else 128) or log.count("[commander] Disarmed") != 2:
+    if len(samples) != (256 if restart else 128) or log.count("[commander] Disarmed") != 2:
         raise ValueError("Incomplete SIH measurement")
-    return stamps
+    return samples
 
 
-def dora_input(stamps):
-    if not stamps or stamps[0] <= 0 or any(b <= a for a, b in zip(stamps, stamps[1:])):
+def dora_input(samples):
+    stamps = [inspect_cdr(raw) for raw in samples]
+    if not stamps or any(b <= a for a, b in zip(stamps, stamps[1:])):
         raise ValueError("Invalid source clock")
-    events = [dict(type="Input", id="imu_time_us", data_type="UInt64",
-                   time_offset_secs=i / 1000, data=[stamp]) for i, stamp in enumerate(stamps)]
+    events = [dict(type="Input", id="sensor_combined_cdr", data_type="UInt8",
+                   metadata={"ros_type_hash": {"String": IMU_HASH}},
+                   time_offset_secs=i / 1000, data=list(raw)) for i, raw in enumerate(samples)]
     events.append(dict(type="Stop", time_offset_secs=len(events) / 1000))
     return dict(id="imu", outputs=["continuity"], events=events)
 
 
-def replay(stamps, work):
+def replay(samples, work):
     ticks = work / "imu.json"
     output = work / "result.jsonl"
-    ticks.write_text(json.dumps(dora_input(stamps)))
+    ticks.write_text(json.dumps(dora_input(samples)))
     subprocess.run([os.environ.get("RINGIL_BRIDGE", "target/debug/ringil-bridge"), "--imu"],
                    env=dict(DORA_TEST_WITH_INPUTS=str(ticks), DORA_TEST_WRITE_OUTPUTS_TO=str(output)),
                    check=True, timeout=30)
     rows = [json.loads(line) for line in output.read_text().splitlines()]
-    if len(rows) != len(stamps) or any(row["id"] != "continuity" for row in rows):
+    if len(rows) != len(samples) or any(row["id"] != "continuity" for row in rows):
         raise ValueError("Missing or unexpected output")
     verify([row["data"] for row in rows])
 
@@ -214,9 +254,10 @@ def verify(states):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser()
     cli.add_argument("--router-restart", action="store_true")
+    cli.add_argument("--strict-wire", action="store_true")
     args = cli.parse_args()
     logging.basicConfig(level=logging.INFO)
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         cache = Path(os.environ.get("RINGIL_ROS_CACHE", directory))
-        replay(capture(bundle(cache), args.router_restart), root)
+        replay(capture(bundle(cache), args.router_restart, strict_wire=args.strict_wire), root)

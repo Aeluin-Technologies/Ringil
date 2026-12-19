@@ -1,7 +1,7 @@
 use std::num::NonZeroUsize;
 
 use crate::{
-    Continuity, Event, ImuStamp, Reading,
+    Event, ImuEvent, ImuSample, Reading,
     gol::{IMU_SOURCE, ImuRules, Rules, SOURCE},
 };
 use anyhow::{Result, ensure};
@@ -82,15 +82,19 @@ impl ImuPipeline {
         &self.stream.source_hash
     }
 
-    pub fn observe(&mut self, stamp: ImuStamp) -> Result<Continuity> {
-        self.stream
-            .evaluate(stamp.boot_us(), |elapsed| match elapsed {
-                None => Ok(Continuity::First),
-                Some(dt) if self.rules.interrupted(stamp.boot_us(), dt)? => {
-                    Ok(Continuity::Gap)
-                },
-                Some(_) => Ok(Continuity::Continuous),
+    pub fn sample_owner(&self) -> &galadril_ontology::SymbolRef {
+        self.rules.sample_checks.owner()
+    }
+
+    /// Settle both contracts together so a rejected vector cannot hide a gap.
+    pub fn process(&mut self, sample: ImuSample) -> Result<ImuEvent> {
+        self.stream.evaluate(sample.stamp.boot_us(), |elapsed| {
+            Ok(ImuEvent {
+                clipped: self.rules.clipped(&sample)?,
+                continuity: self.rules.continuity(sample.stamp, elapsed)?,
+                sample,
             })
+        })
     }
 }
 

@@ -80,10 +80,10 @@ pub fn run(mut latest: impl FnMut() -> Result<Option<Reading>>) -> Result<()> {
     Ok(())
 }
 
-/// Only the boot-relative observation time crosses the middleware boundary.
+/// Accept a single ROS message per Arrow array and publish only checked facts.
 pub fn run_imu() -> Result<()> {
-    use dora_node_api::arrow_v59::array::{Array, UInt64Array};
-    use ringil_core::{Continuity, ImuStamp};
+    use crate::imu;
+    use ringil_core::Continuity;
 
     let telemetry = TelemetryConfig::Library {
         name: "ringil.imu",
@@ -94,14 +94,16 @@ pub fn run_imu() -> Result<()> {
     let traces = DoraTrace::new(meter);
     let rejected = meter.u64_counter("ringil.imu.rejected").build();
     let gaps = meter.u64_counter("ringil.imu.gaps").build();
+    let clipped = meter.u64_counter("ringil.imu.clipped").build();
     let mut pipeline = Pipeline::start_imu(Pipeline::BUDGET)?;
+    let owner = dora_node_api::serde_json::to_string(pipeline.sample_owner())?;
     let provenance =
         Provenance::new(pipeline.owner(), pipeline.source_hash())?;
     let (mut node, mut events) = DoraNode::init_from_env_force()?;
     while let Some(event) = events.recv() {
         let (data, input) = match event {
             Event::Input { id, data, metadata }
-                if id.as_str() == "imu_time_us" =>
+                if id.as_str() == "sensor_combined_cdr" =>
             {
                 (data.into_inner(), metadata)
             },
@@ -115,39 +117,38 @@ pub fn run_imu() -> Result<()> {
             &input.parameters,
             || tracing::info_span!(parent: None, "ringil.imu.observe"),
         );
-        let Some(array) = data
-            .as_any()
-            .downcast_ref::<UInt64Array>()
-            .filter(|array| array.len() == 1 && array.is_valid(0))
-        else {
-            rejected.add(1, &[]);
-            tracing::warn!("invalid IMU timestamp layout");
-            continue;
-        };
-        let time = array.value(0);
-        let Ok(boot) = i64::try_from(time) else {
-            rejected.add(1, &[]);
-            tracing::warn!("IMU time exceeds Dora metadata range");
-            continue;
-        };
-        let sample =
-            ImuStamp::new(time).and_then(|stamp| pipeline.observe(stamp));
-        let state = match sample {
-            Ok(Continuity::First) => "First",
-            Ok(Continuity::Continuous) => "Continuous",
-            Ok(Continuity::Gap) => {
-                gaps.add(1, &[]);
-                tracing::warn!(boot_us = time, "IMU sample gap");
-                "Gap"
-            },
+        let identity = dora_node_api::get_string_param(
+            &input.parameters,
+            "ros_type_hash",
+        )
+        .unwrap_or_default();
+        let event = match imu::decode(data.as_ref(), identity)
+            .and_then(|sample| pipeline.process(sample))
+        {
+            Ok(event) => event,
             Err(error) => {
                 rejected.add(1, &[]);
-                tracing::warn!(%error, "IMU timestamp rejected");
+                tracing::warn!(%error, "IMU sample rejected");
                 continue;
             },
         };
+        if event.clipped {
+            clipped.add(1, &[]);
+        }
+        let state = match event.continuity {
+            Continuity::First => "First",
+            Continuity::Continuous => "Continuous",
+            Continuity::Gap => {
+                gaps.add(1, &[]);
+                tracing::warn!(
+                    boot_us = event.sample.stamp.boot_us(),
+                    "IMU sample gap"
+                );
+                "Gap"
+            },
+        };
         let mut metadata = provenance.metadata(&span);
-        metadata.insert("boot_us".into(), Parameter::Integer(boot));
+        imu::annotate(&mut metadata, &event, &owner)?;
         node.send_output("continuity".into(), metadata, state)?;
     }
     Ok(())

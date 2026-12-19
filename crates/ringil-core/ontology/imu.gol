@@ -1,4 +1,25 @@
-ontology ringil.imu version "1.1.0" {
+ontology ringil.imu version "1.2.0" {
+    entity ImuSample {
+        field boot_time_us: u64;
+        field acceleration_time_us: u64;
+        field gyro_x_rad_s: f32;
+        field gyro_y_rad_s: f32;
+        field gyro_z_rad_s: f32;
+        field acceleration_x_m_s2: f32;
+        field acceleration_y_m_s2: f32;
+        field acceleration_z_m_s2: f32;
+        field gyro_integration_us: u32;
+        field acceleration_integration_us: u32;
+        field gyro_clipping: u8;
+        field acceleration_clipping: u8;
+        field gyro_calibration: u8;
+        field acceleration_calibration: u8;
+        field clipped: bool;
+    }
+    invariant SensorTimes on ImuSample { boot_time_us > 0 && acceleration_time_us > 0 }
+    invariant Integrated on ImuSample { gyro_integration_us > 0 && acceleration_integration_us > 0 }
+    invariant AxisMasks on ImuSample { gyro_clipping <= 7 && acceleration_clipping <= 7 }
+    derive Clipping on ImuSample.clipped: bool = gyro_clipping > 0 || acceleration_clipping > 0;
     entity ImuInterval {
         field boot_time_us: u64;
         field elapsed_us: u64;

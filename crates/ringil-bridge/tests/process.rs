@@ -66,3 +66,75 @@ fn dora_imu_replay_reports_the_gap_and_discards_duplicate_ticks()
     );
     Ok(())
 }
+
+#[test]
+fn sensor_combined_checks_layout_type_and_relative_time_before_admission()
+-> anyhow::Result<()> {
+    use dora_node_api::arrow_v59::array::UInt8Array;
+    use dora_ros2_bridge::transport::zenoh::serialize_cdr;
+    use ringil_bridge::imu::{TYPE_HASH, decode};
+    use ringil_core::Pipeline;
+    let bytes = |time: u64, offset: i32| {
+        serialize_cdr(&(
+            time,
+            [1.0_f32, -2.0, 3.0],
+            3000_u32,
+            offset,
+            [4.0_f32, -5.0, 6.0],
+            4000_u32,
+            1u8,
+            2u8,
+            3u8,
+            4u8,
+        ))
+    };
+    let raw = bytes(4000, -20)?;
+    let array = UInt8Array::from(raw.clone());
+    let sample = decode(&array, TYPE_HASH)?;
+    assert_eq!(sample.stamp.boot_us(), 4000);
+    assert_eq!(sample.acceleration_stamp.boot_us(), 3980);
+    assert_eq!(sample.gyro_rad_s.xyz, [1.0, -2.0, 3.0]);
+    assert_eq!(sample.acceleration_m_s2.xyz, [4.0, -5.0, 6.0]);
+    assert_eq!(sample.acceleration_m_s2.integration_us, 4000);
+    assert_eq!(sample.gyro_rad_s.integration_us, 3000);
+    assert_eq!(
+        (
+            sample.gyro_rad_s.clipped_axes,
+            sample.acceleration_m_s2.clipped_axes
+        ),
+        (2, 1)
+    );
+    assert_eq!(
+        (
+            sample.gyro_rad_s.calibration_count,
+            sample.acceleration_m_s2.calibration_count
+        ),
+        (4, 3)
+    );
+    assert!(
+        Pipeline::start_imu(Pipeline::BUDGET)?
+            .process(sample)?
+            .clipped
+    );
+    assert!(decode(&array, "foreign").is_err());
+    let mut padded = raw.clone();
+    padded.resize(76, 0);
+    let mut bad_header = raw;
+    *bad_header
+        .first_mut()
+        .ok_or_else(|| anyhow::anyhow!("missing header"))? = 7;
+    for invalid in [
+        padded,
+        bad_header,
+        bytes(4000, i32::MAX)?,
+        bytes(4000, -4000)?,
+        bytes(4000, -4001)?,
+        bytes(i64::MAX as u64, 1)?,
+        bytes(1 << 63, 0)?,
+        bytes(0, 1)?,
+    ] {
+        assert!(decode(&UInt8Array::from(invalid), TYPE_HASH).is_err());
+    }
+    assert!(decode(&UInt8Array::from(vec![None; 52]), TYPE_HASH).is_err());
+    Ok(())
+}

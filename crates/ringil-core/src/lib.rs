@@ -6,7 +6,10 @@ mod gol;
 mod obstacle;
 
 pub use application::{ImuPipeline, Pipeline};
-pub use domain::{Continuity, Event, ImuStamp, Reading, State};
+pub use domain::{
+    Continuity, Event, ImuEvent, ImuSample, ImuStamp, ImuVector, Reading,
+    State,
+};
 
 pub use gol::ObstacleContract;
 pub use obstacle::{ObjectClass, Obstacle};

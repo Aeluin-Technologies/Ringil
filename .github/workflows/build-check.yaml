@@ -67,4 +67,7 @@ jobs:
           python3 -B tests/live.py
           nix run .#test --accept-flake-config -- --trace-sih
           python3 -B tests/px4_native.py
-          python3 -B tests/px4_native.py --router-restart
+          status=0
+          python3 -B tests/px4_native.py --strict-wire || status=1
+          python3 -B tests/px4_native.py --router-restart || status=1
+          exit "$status"

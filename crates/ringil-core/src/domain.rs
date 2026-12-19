@@ -66,3 +66,28 @@ pub enum Continuity {
     Continuous,
     Gap,
 }
+
+/// Three body-frame axes sampled over one integration window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ImuVector {
+    pub xyz: [f32; 3],
+    pub integration_us: u32,
+    pub clipped_axes: u8,
+    pub calibration_count: u8,
+}
+
+/// Both instants belong to one boot epoch and retain the sensor's own times.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ImuSample {
+    pub stamp: ImuStamp,
+    pub gyro_rad_s: ImuVector,
+    pub acceleration_stamp: ImuStamp,
+    pub acceleration_m_s2: ImuVector,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ImuEvent {
+    pub sample: ImuSample,
+    pub continuity: Continuity,
+    pub clipped: bool,
+}
