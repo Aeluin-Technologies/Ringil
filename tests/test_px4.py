@@ -33,3 +33,13 @@ class SensorClock(unittest.TestCase):
             verify(states)
         states[128] = ["Gap"]
         verify(states)
+
+    def test_detects_spurious_gaps_and_unexpected_states(self):
+        from px4_native import verify
+        states = [["Continuous"]] * 128
+        states[0] = ["First"]
+        states[64] = ["Gap"]
+        for invalid in ("Gap", "First", "Unexpected"):
+            states[17] = [invalid]
+            with self.assertRaises(ValueError):
+                verify(states)

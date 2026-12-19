@@ -13,6 +13,9 @@ class Qualification(unittest.TestCase):
         log = Path("tests/fixtures/sih.txt").read_text()
         self.assertEqual(verify(log), (148000, 904000))
         for old, new in [
+            ("Running, disconnected", "Running, connected"),
+            ("127.0.0.1", "10.0.0.1"),
+            ("timesync converged: false", "timesync converged: true"),
             ("904000", "148000"),
             ("Disarmed", "Armed"),
             ("arming_state: 1", "arming_state: 2"),

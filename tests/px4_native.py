@@ -166,9 +166,10 @@ def replay(stamps, work):
 def verify(states):
     if len(states) not in (128, 256) or states[0] != ["First"]:
         raise ValueError("Missing IMU window")
-    for start in range(64, len(states), 64):
-        if states[start] != ["Gap"] or states[start + 1] != ["Continuous"]:
-            raise ValueError(f"No recovery at sample {start}")
+    for index, state in enumerate(states[1:], 1):
+        expected = "Gap" if index % 64 == 0 else "Continuous"
+        if state != [expected]:
+            raise ValueError(f"Expected {expected} at sample {index}, received {state}")
     logging.info("GOL detected %d gaps across %d samples", states.count(["Gap"]), len(states))
 
 
