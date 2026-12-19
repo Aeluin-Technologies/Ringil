@@ -5,13 +5,22 @@ from pathlib import Path
 import unittest
 from xml.etree import ElementTree
 
-from sitl import verify
+import sitl
 
 
 class Qualification(unittest.TestCase):
+    def test_external_actions_are_pinned_to_full_revisions(self):
+        workflows = Path(".github/workflows")
+        for path in workflows.glob("*.y*ml"):
+            for line in path.read_text().splitlines():
+                if "uses:" in line:
+                    action = line.split("uses:", 1)[1].split()[0].strip("'\"")
+                    if not action.startswith("./"):
+                        with self.subTest(path=path, action=action):
+                            self.assertRegex(action, r"^[^@]+@[0-9a-f]{40}$")
+
     def test_px4_launcher_keeps_simulation_off_host_networks(self):
         from unittest.mock import patch
-        import sitl
         with patch("sitl.subprocess.run") as run, patch("sitl.logging"):
             run.return_value.stdout = Path("tests/fixtures/sih.txt").read_text()
             sitl.main()
@@ -26,7 +35,7 @@ class Qualification(unittest.TestCase):
 
     def test_sitl_requires_live_disarmed_telemetry(self):
         log = Path("tests/fixtures/sih.txt").read_text()
-        self.assertEqual(verify(log), (148000, 904000))
+        self.assertEqual(sitl.verify(log), (148000, 904000))
         for old, new in [
             ("Running, disconnected", "Running, connected"),
             ("127.0.0.1", "10.0.0.1"),
@@ -39,7 +48,7 @@ class Qualification(unittest.TestCase):
             ("1.18.0", "1.17.0"),
         ]:
             with self.subTest(field=old), self.assertRaises(ValueError):
-                verify(log.replace(old, new))
+                sitl.verify(log.replace(old, new))
 
     def test_bringup_has_no_control_components(self):
         root = Path("ros2/src/ringil_bringup")

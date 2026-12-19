@@ -22,7 +22,7 @@ class RuntimeBoundary(unittest.TestCase):
         for package in ("ringil-bridge", "ringil-perception"):
             names = runtime_dependencies(package)
             with self.subTest(package=package):
-                self.assertTrue({"ringil-core", "ringil-dora"} <= names)
+                self.assertLessEqual({"ringil-core", "ringil-dora"}, names)
                 self.assertFalse({"ringil-communication", "passerelle"} & names)
 
     def test_workspace_has_one_release_identity_and_lint_policy(self):
@@ -41,7 +41,7 @@ class RuntimeBoundary(unittest.TestCase):
 
     def test_domain_has_no_transport_or_inference_dependencies(self):
         deps = manifest("ringil-core")["dependencies"]
-        self.assertTrue({"galadril-ontology", "vision-orchestration"} <= deps.keys())
+        self.assertLessEqual({"galadril-ontology", "vision-orchestration"}, deps.keys())
         self.assertFalse(any(name.startswith(("dora", "zenoh", "ort", "ringil-", "ros"))
                              for name in deps))
         for name in ("ringil-bridge", "ringil-perception"):
@@ -54,7 +54,7 @@ class RuntimeBoundary(unittest.TestCase):
 
     def test_resolved_runtime_has_no_middleware_or_ray(self):
         names = runtime_dependencies("ringil-core")
-        self.assertTrue({"galadril-ontology", "vision-orchestration"} <= names)
+        self.assertLessEqual({"galadril-ontology", "vision-orchestration"}, names)
         forbidden = {"dora", "zenoh", "rcl", "rclrs", "ros2", "rustdds", "ort", "ray", "rdkafka"}
         self.assertFalse({name for name in names if name.split("-")[0] in forbidden})
 
