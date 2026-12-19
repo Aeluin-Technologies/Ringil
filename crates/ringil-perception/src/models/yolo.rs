@@ -1,10 +1,13 @@
 //! ONNX adapter for end-to-end YOLO26 COCO exports.
 
+mod input;
+use crate::CameraFrame;
+use input::ModelInput;
 use std::path::Path;
 
 use crate::events::{ObjectClass, OrientedBoundingBox};
 use eyre::{ContextCompat, Result, ensure};
-use image::{DynamicImage, GenericImageView, imageops::FilterType};
+use image::DynamicImage;
 use ort::{
     session::Session,
     value::{TensorElementType, TensorRef},
@@ -13,7 +16,7 @@ use ort::{
 pub struct YoloDetector {
     model: Session,
     side: u32,
-    planes: Vec<f32>,
+    input: ModelInput,
 }
 
 impl YoloDetector {
@@ -46,7 +49,7 @@ impl YoloDetector {
         Ok(Self {
             model,
             side: w as u32,
-            planes: vec![0.0; 3 * (w * w) as usize],
+            input: ModelInput::new(w as u32),
         })
     }
 
@@ -54,22 +57,40 @@ impl YoloDetector {
         &mut self,
         image: &DynamicImage,
     ) -> Result<Vec<(OrientedBoundingBox, f32, ObjectClass)>> {
-        let layout = Letterbox::prepare(image, self.side, &mut self.planes)?;
+        let converted;
+        let rgb = if let Some(rgb) = image.as_rgb8() {
+            rgb
+        } else {
+            converted = image.to_rgb8();
+            &converted
+        };
+        let mut detections = Vec::new();
+        self.detect_frame(CameraFrame::rgb(rgb)?, |bbox, score, class| {
+            detections.push((bbox, score, class))
+        })?;
+        Ok(detections)
+    }
+
+    pub(crate) fn detect_frame(
+        &mut self,
+        frame: CameraFrame<'_>,
+        mut accept: impl FnMut(OrientedBoundingBox, f32, ObjectClass),
+    ) -> Result<()> {
+        let layout = self.input.prepare(frame)?;
         let side = self.side as usize;
         let input = TensorRef::from_array_view((
             [1, 3, side, side],
-            self.planes.as_slice(),
+            self.input.planes.as_slice(),
         ))?;
         let outputs = self.model.run(ort::inputs![input])?;
         let output = outputs.values().next().context("missing detections")?;
         let (_, data) = output.try_extract_tensor::<f32>()?;
-        let mut detections = Vec::with_capacity(16);
         for row in data.as_chunks::<6>().0 {
-            if let Some(item) = layout.project(*row)? {
-                detections.push(item);
+            if let Some((bbox, score, class)) = layout.project(*row)? {
+                accept(bbox, score, class);
             }
         }
-        Ok(detections)
+        Ok(())
     }
 }
 
@@ -82,49 +103,6 @@ struct Letterbox {
 }
 
 impl Letterbox {
-    /// Preserve aspect ratio and account for asymmetric padding on odd sizes.
-    fn prepare(
-        image: &DynamicImage,
-        side: u32,
-        planes: &mut [f32],
-    ) -> Result<Self> {
-        let (w, h) = image.dimensions();
-        ensure!(w > 0 && h > 0, "empty image");
-        let scale = side as f32 / w.max(h) as f32;
-        let width = ((w as f32 * scale).round() as u32).clamp(1, side);
-        let height = ((h as f32 * scale).round() as u32).clamp(1, side);
-        let left = (side - width) / 2;
-        let top = (side - height) / 2;
-        let resized = image
-            .resize_exact(width, height, FilterType::Triangle)
-            .into_rgb8();
-        let stride = side as usize;
-        planes.fill(114.0 / 255.0);
-        for (c, plane) in planes.chunks_exact_mut(stride * stride).enumerate()
-        {
-            for (row, pixels) in plane
-                .chunks_exact_mut(stride)
-                .skip(top as usize)
-                .zip(resized.as_raw().chunks_exact(width as usize * 3))
-            {
-                for (value, pixel) in row
-                    .iter_mut()
-                    .skip(left as usize)
-                    .zip(pixels.iter().skip(c).step_by(3))
-                {
-                    *value = f32::from(*pixel) / 255.0;
-                }
-            }
-        }
-        Ok(Self {
-            width: w as f32,
-            height: h as f32,
-            left: left as f32,
-            top: top as f32,
-            scale,
-        })
-    }
-
     fn project(
         &self,
         row: [f32; 6],
@@ -195,3 +173,6 @@ fn letterbox_coordinates_and_invalid_graphs() -> Result<()> {
     assert!(invalid.detect(&image).is_err());
     Ok(())
 }
+
+#[cfg(test)]
+mod pixel_tests;

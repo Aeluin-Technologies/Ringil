@@ -1,9 +1,11 @@
 pub mod events;
+mod frame;
 pub mod models;
 pub mod pipeline;
 pub mod tracking;
 
 pub use events::{InstinctEvent, ObjectClass, OrientedBoundingBox};
+pub use frame::{CameraFrame, PixelOrder};
 pub use pipeline::InstinctPipeline;
 
 /// Maximum rows in an admitted end-to-end detector output.
