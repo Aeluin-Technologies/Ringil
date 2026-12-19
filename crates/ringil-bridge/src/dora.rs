@@ -21,6 +21,7 @@ pub fn run(mut latest: impl FnMut() -> Result<Option<Reading>>) -> Result<()> {
         .with_unit("s")
         .build();
     let mut pipeline = Pipeline::start(Pipeline::BUDGET)?;
+    let owner = serde_json::to_string(pipeline.owner())?;
     let (mut node, mut events) = DoraNode::init_from_env_force()?;
     let mut previous = None;
     while let Some(event) = events.recv() {
@@ -33,9 +34,14 @@ pub fn run(mut latest: impl FnMut() -> Result<Option<Reading>>) -> Result<()> {
             _ => continue,
         }
         let start = Instant::now();
-        let event = match latest()
-            .and_then(|sample| sample.map(|r| pipeline.process(r)).transpose())
-        {
+        let (event, timestamp) = match latest().and_then(|sample| {
+            sample
+                .map(|r| {
+                    let timestamp = i64::try_from(r.timestamp_ns())?;
+                    Ok((pipeline.process(r)?, timestamp))
+                })
+                .transpose()
+        }) {
             Ok(Some(event)) => event,
             Ok(None) => continue,
             Err(error) => {
@@ -55,10 +61,8 @@ pub fn run(mut latest: impl FnMut() -> Result<Option<Reading>>) -> Result<()> {
             previous = Some(event.state);
         }
         let mut metadata = MetadataParameters::default();
-        metadata.insert(
-            "timestamp_ns".into(),
-            Parameter::Integer(event.reading.timestamp_ns().try_into()?),
-        );
+        metadata.insert("gol_owner".into(), Parameter::String(owner.clone()));
+        metadata.insert("timestamp_ns".into(), Parameter::Integer(timestamp));
         metadata.insert(
             "millicelsius".into(),
             Parameter::Integer(event.reading.millicelsius().into()),
@@ -86,6 +90,7 @@ pub fn run_imu() -> Result<()> {
     let rejected = meter.u64_counter("ringil.imu.rejected").build();
     let gaps = meter.u64_counter("ringil.imu.gaps").build();
     let mut pipeline = Pipeline::start_imu(Pipeline::BUDGET)?;
+    let owner = serde_json::to_string(pipeline.owner())?;
     let (mut node, mut events) = DoraNode::init_from_env_force()?;
     while let Some(event) = events.recv() {
         let data = match event {
@@ -108,6 +113,11 @@ pub fn run_imu() -> Result<()> {
             continue;
         };
         let time = array.value(0);
+        let Ok(boot) = i64::try_from(time) else {
+            rejected.add(1, &[]);
+            tracing::warn!("IMU time exceeds Dora metadata range");
+            continue;
+        };
         let sample =
             ImuStamp::new(time).and_then(|stamp| pipeline.observe(stamp));
         let state = match sample {
@@ -125,8 +135,8 @@ pub fn run_imu() -> Result<()> {
             },
         };
         let mut metadata = MetadataParameters::default();
-        metadata
-            .insert("boot_us".into(), Parameter::Integer(time.try_into()?));
+        metadata.insert("gol_owner".into(), Parameter::String(owner.clone()));
+        metadata.insert("boot_us".into(), Parameter::Integer(boot));
         metadata.insert(
             "source_sha256".into(),
             Parameter::String(pipeline.source_hash().into()),

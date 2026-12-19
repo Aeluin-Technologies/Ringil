@@ -9,16 +9,26 @@ All flight experiments used a single disarmed, software-only PX4 SIH instance.
 Run the standard Nix tests in the [quick start](../README.md) first. Use
 Docker with ARM64 Linux images. The native experiment additionally requires
 the GitHub CLI with read access to public Actions artifacts. Use a fresh,
-private cache directory. Each script verifies its inputs, and the two ROS
+private cache directory. Each script verifies its inputs, and the ROS
 scripts share a staging archive so run them sequentially.
 
 ```sh
 export RINGIL_ROS_CACHE="$(mktemp -d)"
 python3 -B tests/sitl.py
 python3 -B tests/lyrical.py
+python3 -B tests/live.py
 python3 -B tests/px4_native.py
 python3 -B tests/px4_native.py --router-restart
 ```
+
+[live.py](../tests/live.py) verifies the archive and executable for
+[Dora CLI 1.2.0](https://github.com/dora-rs/dora/releases/tag/v1.2.0)
+on ARM64 Darwin or Linux. It accepts a matching local `DORA_BIN` or obtains
+the pinned archive with `gh`. Two Unix sockets in a private directory carry
+boot times to the source and receive results from the observer. The
+[simulation adapter](../crates/ringil-bridge/examples/sih.rs) has no Docker,
+ROS or flight controller interface. The standard test app builds it with
+the bridge. Use the normal uninstrumented binaries for timing runs.
 
 The final command currently **fails**. CI runs that trial on manual dispatch
 and preserves its exit status. Missing artifacts and changed checksums are
@@ -66,9 +76,30 @@ is not a linear changelog.
 | --- | --- | --- |
 | uXRCE-DDS reference | 1.18.0 reported the UDP client running, disconnected from 127.0.0.1 port 8888, time sync false. IMU advanced from 3,440,000 to 5,496,000 µs. Disarmed, failsafe false, clean exit. | No agent, no DDS-to-ROS delivery. A preflight heading warning appeared in diagnostics. |
 | Lyrical to Ringil | Three independent 10 Hz Float64 publishers at −25, 18 and 64 °C produced 30 outputs in order, Cold → Nominal → Hot, including publisher recreation. | Real ROS and Zenoh, Dora integration harness with 20 Hz ticks. No deployed Dora daemon. |
-| PX4 native Zenoh | Two sets of 64 finite IMU readings, interrupted by subscription removal for 0.5 s of host time. On the last run the source advanced from 3,708,000 to 4,048,000 µs across the interruption. One gap, then continuous. Disarmed at both checks. | Live PX4 → router → Lyrical, followed by ordered Dora replay into the Rust pipeline. No live PX4-to-Dora daemon measurement. |
-| Router replacement | Terminated the router, waited 1 s, restarted it, waited 2 s and started a fresh observer. Twice, zero samples arrived during the next 8 s. | Recovery within the deadline failed. Root cause and longer-term recovery are unknown. |
+| PX4 native Zenoh | Two sets of 64 finite IMU readings, interrupted by subscription removal for 0.5 s of host time. On one replay the source advanced from 3,708,000 to 4,048,000 µs across the interruption. One gap, then continuous. Disarmed at both checks. | Live PX4 → router → Lyrical, followed by ordered Dora replay into the Rust pipeline. Independent of the live test below. |
+| Live SIH and Dora | 128 live samples through the Lyrical observer and three local processes. Verified provenance and continuity for every response. | Includes the boot time only. Raw accelerometer and gyro vectors are validated in the ROS probe. |
+| Router replacement | Terminated the router, waited 1 s, restarted it, waited 2 s and started a fresh observer. All three runs returned zero samples during the next 8 s. | Recovery within the deadline failed. Root cause and longer-term recovery are unknown. |
 | Saturation | In-process Zenoh test injected malformed CDR and 64 readings without draining a depth-one queue. One error and 63 evictions, latest retained. Publisher removal gave 30 ms of silence, then a replacement delivered a valid sample. | Independent of the router-restart test. No radio or hardware fault injected. |
+
+The live test uses the [local daemon](https://dora-rs.ai/dora/operations/cli)
+with no coordinator. The first run replaced Dora's configuration wholesale
+and triggered fallback to daemon routing. The current discovery overlay
+disables multicast and gossip while preserving the explicit loopback links
+assigned by Dora. A socket snapshot of the three nodes during a run showed
+only IPv4 loopback endpoints. The PX4 router runs in its own network namespace.
+The Nix service uses the same overlay and mounts its immutable graph inside
+the writable runtime directory. Its systemd unit has only been checked statically.
+
+On the final trial the probe reported 2,276,000 µs before removing the
+subscription and 2,628,000 µs after restoring it. The bridge reported
+exactly one gap. All three Dora processes exited successfully. The source
+link used the reliable daemon path after its direct startup handshake
+timed out. Direct peer delivery is not guaranteed. The measured round trip
+from the local Unix socket write through the source, bridge, observer and
+JSON response was 0.355 ms at p50, 0.730 ms at p95 and 1.748 ms at p99
+over 128 samples. The test allows one outstanding request. Timing excludes
+PX4, ROS, container output buffering and physical transport. It provides
+no estimate of peak throughput or one-way sensor latency.
 
 The reference needs [Fast DDS 3.6.x and Micro XRCE Agent 3.0.2](https://docs.px4.io/main/en/middleware/uxrce_dds)
 with `CONFIG_UXRCE_DDS_CLIENT_USE_DDS_V3=y`. The upstream default is off.
@@ -114,24 +145,39 @@ to these boundaries.
 
 - **Contracts.** The domain accepts finite readings within physical bounds
   and positive boot stamps. The GOL parser and semantic analyser validate
-  embedded, local, effect-free ontologies. Ringil binds the checked field,
-  operator and constant of each supported derivation once. The exhaustive
+  embedded, local, effect-free ontologies. Both have version 1.1.0.
+  IMU elapsed time now uses unsigned 64-bit microseconds. The
+  [local adapter](../crates/ringil-bridge/src/gol/contract.rs) passes
+  compiler-owned expressions through the portable contract decoder at startup.
+  Galadril's `validation::Contract::check` evaluates each derivation and
+  the owner invariants for Observation and ImuInterval using bounded scalar
+  bindings. Only a false single derivation becomes a Boolean false. A failed
+  invariant or unavailable fact rejects the sample. This path accepts no
+  external contract, traverses no reference and grants no authorization.
+  Enabling the upstream archive feature for its public decoder pulls in
+  Cedar and the GOLC wire library. No archive publication is assumed.
+  The exhaustive
   thermal property test covers 127,316 centidegree values. Changes to
   predicates change results, and incompatible versions or operators fail.
   Other entities and constraints describe the contract. They are not all
   runtime monitors.
 - **Execution.** Each stream reserves 250 millicores and 64 MiB with
-  `vision-orchestration::Supervisor`. A successful ticket completion advances
-  the watermark. These are admission budgets, distinct from systemd limits.
+  `vision-orchestration::Supervisor`. Every settled ticket releases the
+  worker. Only a validated result advances the watermark. These are admission budgets, distinct from systemd limits.
   ROS supplies the latest reading through a callable input port. Dora
   delivers timer events and Arrow data. The IMU port accepts a nonzero
   `ImuStamp` independently of the observer's ROS middleware. A reboot
   requires a new stream. A duplicate or regressing timestamp cannot reset it.
-  The two local executors specialize GOL derivations. The general Galadril
-  pipeline service and its durable execution, authorization and archive
-  semantics are outside this binary. No Ray runtime or central service is
+  Ringil owns the observation loop. Galadril's
+  [pipeline package](https://github.com/Aeluin-Technologies/Galadril/tree/f7a228e171809e00965dfffd974b85db341f2195/platform/pipeline)
+  defines Python routing contracts. Its distributed delivery, authorization
+  and durable effects are outside this binary. No Ray runtime or central service is
   required. No central synchronization is enabled.
-- **Observability.** Dora metadata carries source SHA-256 and event time.
+- **Observability.** Dora metadata carries the Galadril `SymbolRef` in
+  `gol_owner`, source SHA-256 and event time. The observer decodes that
+  reference with the pinned Rust crate and checks `ringil.imu` version
+  1.1.0 and `ImuInterval`. Dora integer metadata is signed. The adapter
+  rejects values above `i64::MAX` before advancing a stream.
   The test JSONL format omits custom metadata. The hash identifies source
   bytes and does not authenticate a publisher. The shared telemetry crate
   exposes rejection and gap counters, analysis duration and structured
@@ -145,16 +191,16 @@ to these boundaries.
   decisions including fallible propagation, and uses executable lines where
   branch counts are unavailable. CRAP is `CC + CC² × (1 − coverage)³`.
   Unmeasured functions and scores above 30 fail the check. The 10–30 band
-  requires review. On ARM64 Darwin, 28 Rust tests passed. LLVM covered
-  1,942 of 2,153 executable lines in crate source trees (90.2%, including
-  inline tests). Of 117 functions, zero were unmapped, 16 scored 10–30,
+  requires review. On ARM64 Darwin, 34 Rust tests and 15 Python tests passed.
+  LLVM covered 2,115 of 2,334 executable lines in crate source trees (90.6%,
+  including inline tests and excluding examples). Of 128 functions, zero were unmapped, 16 scored 10–30,
   and none exceeded 30. The highest score was 26 for the wire class match.
   Review priorities include the binary embedding codec and input error
   handling. Linux-only manual FFmpeg video rendering was not exercised.
 
 ### Local latency
 
-Three warm binary invocations with `/usr/bin/time -l target/debug/ringil-bridge --simulate`
+Three binary invocations with `/usr/bin/time -l target/debug/ringil-bridge --simulate`
 on ARM64 Darwin, unoptimized profile, 300,000 observations each. The loop
 includes input construction and timing, excludes rule compilation and
 percentile sorting, and counts 100,000 observations per state. Percentiles
@@ -162,9 +208,13 @@ time only `Pipeline::process` with timer overhead.
 
 | Run | Loop ms | p50 ns | p95 ns | p99 ns | User s | Peak RSS bytes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 143.150 | 417 | 458 | 500 | 0.16 | 15,646,720 |
-| 2 | 155.254 | 417 | 459 | 709 | 0.16 | 15,646,720 |
-| 3 | 157.031 | 416 | 1,125 | 1,167 | 0.18 | 15,646,720 |
+| 1 | 849.448 | 2,667 | 3,125 | 4,292 | 0.88 | 16,924,672 |
+| 2 | 821.858 | 2,667 | 2,750 | 2,875 | 0.84 | 16,875,520 |
+| 3 | 820.656 | 2,667 | 2,750 | 2,875 | 0.84 | 16,924,672 |
+
+The previous specialized comparisons at `5ea6a99` took 416–417 ns at p50.
+They skipped additional observation invariants. The new measurements
+include both Boolean evaluations and the full owner contract.
 
 These measurements exclude transport, camera and GPU latency. The bridge
 uses bounded queues. Arrow serialization, image conversion and inference
@@ -227,7 +277,7 @@ the overlay's TensorRT ABI.
    secure boot, key handling and recovery separately. No system was activated.
 3. Reproduce both transports on pinned builds with receiver-only policies,
    authorized source identity, bounded recovery under router or agent loss,
-   clock drift and reboot tests, and live Dora capture. Test isolation from
+   clock drift and reboot tests, and sustained live Dora capture under load. Test isolation from
    a compromised analytics process and confirm the flight controller
    remains independent during process failure or saturation.
 4. Require upstream resolution of the EKF2 limitations before considering

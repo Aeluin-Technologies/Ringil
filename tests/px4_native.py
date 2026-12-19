@@ -1,6 +1,7 @@
 """Reproduce the upstream SIH Zenoh trial in a disposable network namespace."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import logging
@@ -117,25 +118,49 @@ def bundle(cache):
     return archive
 
 
-def capture(archive, restart):
-    with archive.open("rb") as stream:
-        log = subprocess.check_output([
-            "docker", "run", "--rm", "-i", "--network", "none", "--cap-drop",
-            "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "128",
-            "--memory", "1100m", "-e", f"RESTART={int(restart)}", "--platform", "linux/arm64", IMAGE,
-            "bash", "-ec", SETUP + RUN,
-        ], stdin=stream, timeout=160, text=True)
+def consume(lines, on_sample=None):
+    """Pass only verified scalar timestamps across the simulation boundary."""
+    evidence = []
+    stamps = []
+    for line in lines:
+        if line.startswith('{"boot_us"'):
+            stamp = json.loads(line)["boot_us"]
+            if type(stamp) is not int or not 0 < stamp < 2**63:
+                raise ValueError("Invalid source clock")
+            if len(stamps) >= 256 or (stamps and stamp <= stamps[-1]):
+                raise ValueError("Out-of-order or excess telemetry")
+            if on_sample:
+                on_sample(stamp)
+            stamps.append(stamp)
+        else:
+            logging.info("%s", line.rstrip())
+            evidence.append(line)
+    return "".join(evidence), stamps
+
+
+def capture(archive, restart, on_sample=None):
+    command = [
+        "docker", "run", "--rm", "-i", "--network", "none", "--cap-drop",
+        "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "128",
+        "--memory", "1100m", "-e", f"RESTART={int(restart)}", "--platform", "linux/arm64", IMAGE,
+        "bash", "-ec", SETUP + RUN,
+    ]
+    with archive.open("rb") as stream, ThreadPoolExecutor(max_workers=1) as executor:
+        with subprocess.Popen(command, stdin=stream, stdout=subprocess.PIPE, text=True) as process:
+            try:
+                result = executor.submit(consume, process.stdout, on_sample)
+                log, stamps = result.result(timeout=160)
+                if process.wait(timeout=10):
+                    raise RuntimeError(f"PX4 experiment exited with status {process.returncode}")
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
     for expected in [f"PX4 git-hash: {REV}", "[zenoh] Connected", "[commander] Disarmed",
                      "Exiting NOW", f'"hash_string": "{IMU_HASH}"',
                      f"42/fmu/out/sensor_combined/px4_msgs::msg::dds_::SensorCombined_/{IMU_HASH}"]:
         if expected not in log:
             raise ValueError(f"Missing evidence {expected}")
-    stamps = []
-    for line in log.splitlines():
-        if line.startswith('{"boot_us"'):
-            stamps.append(json.loads(line)["boot_us"])
-        else:
-            logging.info("%s", line)
     if len(stamps) != (256 if restart else 128) or log.count("[commander] Disarmed") != 2:
         raise ValueError("Incomplete SIH measurement")
     return stamps

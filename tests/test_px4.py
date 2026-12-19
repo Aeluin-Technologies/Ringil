@@ -43,3 +43,18 @@ class SensorClock(unittest.TestCase):
             states[17] = [invalid]
             with self.assertRaises(ValueError):
                 verify(states)
+
+    def test_streams_boot_times_and_bounds_input(self):
+        from px4_native import consume
+        seen = []
+        messages = ['{"boot_us":4000}\n', "PX4 evidence\n", '{"boot_us":8000}\n']
+        evidence, stamps = consume(messages, seen.append)
+        self.assertEqual(stamps, [4000, 8000])
+        self.assertEqual(stamps, seen)
+        self.assertIn("PX4 evidence", evidence)
+        for invalid in [0, -5, True, 2 ** 64, 1.5, "12"]:
+            import json
+            with self.assertRaises(ValueError):
+                consume([json.dumps(dict(boot_us=invalid))], seen.append)
+        with self.assertRaises(ValueError):
+            consume([messages[0], messages[0]], seen.append)
