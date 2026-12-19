@@ -1,13 +1,13 @@
 {pkgs, ...}: {
   nixpkgs.config = {
-    allowUnfree = true; # sadly.
+    allowUnfree = true;
     cudaSupport = true;
     cudaCapabilities = ["8.7"]; # NVIDIA Orin.
   };
 
   environment.systemPackages = with pkgs; [
     nvidia-jetpack.cudaPackages.cudatoolkit
-    nvidia-jetpack.cudaPackages.cudatoolkit
+    nvidia-jetpack.cudaPackages.tensorrt
     onnxruntime
 
     gst_all_1.gstreamer
