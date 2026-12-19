@@ -44,28 +44,20 @@ impl PriorityFrameBuffer {
     pub fn push(&mut self, frame: RingilFrame) {
         let priority = Self::get_priority(&frame);
 
-        // Evict lower priority frames if buffer is full.
-        if self.current_len >= self.max_len {
-            if !self.low_q.is_empty() {
-                self.low_q.pop_front();
-            } else if !self.medium_q.is_empty()
-                && priority >= PriorityLevel::High
-            {
-                self.medium_q.pop_front();
-            } else if priority <= PriorityLevel::Medium {
-                return; // Drop new frame: no lower priority to evict.
-            } else {
-                // Buffer saturated with High/Critical: evict oldest of same priority.
-                match priority {
-                    PriorityLevel::High => {
-                        self.high_q.pop_front();
-                    },
-                    PriorityLevel::Critical => {
-                        self.critical_q.pop_front();
-                    },
-                    _ => {},
-                }
-            }
+        if self.current_len == self.max_len {
+            let victim = [
+                (PriorityLevel::Low, &mut self.low_q),
+                (PriorityLevel::Medium, &mut self.medium_q),
+                (PriorityLevel::High, &mut self.high_q),
+                (PriorityLevel::Critical, &mut self.critical_q),
+            ]
+            .into_iter()
+            .find(|(level, queue)| *level <= priority && !queue.is_empty());
+            let Some((_, queue)) = victim else {
+                tracing::debug!(?priority, "frame rejected at capacity");
+                return;
+            };
+            queue.pop_front();
             self.current_len -= 1;
         }
 
@@ -95,5 +87,48 @@ impl PriorityFrameBuffer {
 
     pub fn is_empty(&self) -> bool {
         self.current_len == 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use passerelle::ringil::swarm::v1::PerceptionEvent;
+
+    fn frame(priority: PriorityLevel, id: u32) -> RingilFrame {
+        RingilFrame {
+            source_node_id: id,
+            payload: Some(Payload::Perception(PerceptionEvent {
+                threat: priority.into(),
+                ..Default::default()
+            })),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn zero_capacity_rejects_even_critical_frames() {
+        let mut buffer = PriorityFrameBuffer::new(0);
+        buffer.push(frame(PriorityLevel::Critical, 1));
+        assert!(buffer.pop().is_none());
+    }
+
+    #[test]
+    fn full_single_slot_keeps_the_highest_priority_and_latest_tie() {
+        use PriorityLevel::*;
+        for first in [Low, Medium, High, Critical] {
+            for next in [Low, Medium, High, Critical] {
+                let mut buffer = PriorityFrameBuffer::new(1);
+                buffer.push(frame(first, 1));
+                buffer.push(frame(next, 2));
+                let winner = if next >= first { 2 } else { 1 };
+                assert_eq!(
+                    buffer.pop().map(|f| f.source_node_id),
+                    Some(winner)
+                );
+                assert!(buffer.pop().is_none());
+                assert!(buffer.is_empty());
+            }
+        }
     }
 }
