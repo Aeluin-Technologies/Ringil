@@ -147,6 +147,13 @@ test verifies that IMU processing continues without a thermal publisher.
 This test uses Dora's integration harness. The real PX4 trial below runs
 with the IMU input alone.
 
+One mixed replay during a concurrent build produced 28 of 30 thermal
+outputs and failed the ordering check. An isolated rerun delivered 30 of
+30 in each mode, with 0.723–49.456 ms of local queue time in mixed mode.
+The cause of the two missing outputs was not established. The depth-one
+mailbox and 250 ms deadline are unchanged. Delivery under host contention
+remains unqualified.
+
 The [offline replay](../crates/ringil-core/src/simulation.rs) advances
 20 minutes of sensor time without sleeping. It schedules thermal samples
 at 20 Hz and IMU samples at 250 Hz, omitting the last four IMU packets
@@ -214,6 +221,7 @@ with identity checks verified that every source trace ID was distinct.
 | Full IMU after sharing loopback OTLP setup with Lyrical | 0.793 | 6.343 | 8.805 |
 | IMU alone after controller and event loop consolidation | 0.896 | 1.873 | 3.213 |
 | Phase one closeout with the separated GOL bindings | 0.685 | 2.259 | 4.423 |
+| Checked numeric conversions and strict workspace lints | 1.257 | 2.857 | 5.612 |
 
 Scheduling varied between trials. Their difference does not isolate exporter cost.
 
@@ -406,19 +414,23 @@ maps Galadril guidance to these boundaries.
   and one malformed carrier at the actual gRPC boundary. The live test
   separately checks propagation through the Dora daemon. Export under
   prolonged collector loss and durable provenance exchange remain unqualified.
-- **Quality.** The locked Nix app checks formatting, Clippy with warnings
-  denied, Rust tests, generated ONNX fixtures, the Jetson feature build
-  check, Python tests and Nix policy assertions. The coverage mode instruments
+- **Quality.** The offline flake check verifies workspace lint inheritance,
+  prohibited APIs and formatting. The locked Nix app checks all targets
+  with Clippy for both ONNX tests and Jetson, builds Rustdoc with warnings
+  denied, and runs Rust tests, generated ONNX fixtures, the Jetson feature
+  build check, Python tests and Nix policy assertions. The coverage mode instruments
   workspace crates with LLVM, walks Rust functions with tree-sitter, counts
   decisions including fallible propagation, and uses executable lines where
   branch counts are unavailable. CRAP is `CC + CC² × (1 − coverage)³`.
   Unmeasured functions and scores above 30 fail the check. The 10–30 band
-  requires review. On ARM64 Darwin, 62 Rust tests and 32 Python tests passed.
-  LLVM covered 3,374 of 3,593 executable lines in crate source trees (93.9%,
-  including inline tests and excluding examples). Of 200 functions, zero were unmapped, 16 scored 10–30,
+  requires review. On ARM64 Darwin, 65 Rust tests and 38 Python tests passed.
+  LLVM covered 3,494 of 3,673 executable lines in crate source trees (95.1%,
+  including inline tests and excluding examples). Of 205 functions, zero were unmapped, 16 scored 10–30,
   and none exceeded 30. The highest score was 26 for the wire class match.
-  Review priorities include the binary embedding codec and input error
-  handling.
+  The class match has full line coverage and an exhaustive wire-ID test.
+  The sign-packing test covers byte order and padding. Review priorities
+  are error handling in the two event loops, malformed images and tracker
+  rejection paths.
 
 ### Dependency review
 

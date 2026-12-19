@@ -97,6 +97,20 @@ nix run .#test --accept-flake-config -- --camera /path/to/yolo26s.onnx
 - [NixOS profiles](flake.nix) separate development, simulation and
   production candidates. No production configuration is qualified.
 
+## Rust quality checks
+
+Each crate inherits the [workspace policy](Cargo.toml). The flake check
+verifies inheritance, the [Clippy restrictions](clippy.toml) and formatting
+without fetching Cargo dependencies. To format locally, run
+`nix develop --accept-flake-config --command cargo fmt --all`. Only rustfmt
+uses the locked nightly (2026-08-21) for Galadril's import and comment rules.
+The compiler, Cargo and Clippy stay on stable Rust.
+
+The Nix test app runs Clippy with warnings denied across all targets,
+including examples, separately for `onnx-tests` and `jetson`. It builds
+Rustdoc with warnings denied and runs workspace tests and doctests.
+Compiling the Jetson feature does not qualify GPU execution.
+
 Run `nix run .#test --accept-flake-config -- --coverage` for LLVM line
 coverage and function-level complexity and CRAP checks. Evidence is under
 `target/coverage.*/`. See [qualification](docs/qualification.md) for

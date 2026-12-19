@@ -18,7 +18,7 @@ require neither Docker nor a network once the pinned build has completed.
 | Reference awaiting qualification | PX4 1.18.0 uXRCE-DDS | Disarmed SIH, progressing IMU and a disconnected client were verified. The v3 client and agent compiled independently. Connected DDS delivery and synchronized time remain untested. |
 | Unqualified | Deployments | Linux system builds, Jetson, GPU inference, camera accuracy, Isaac ROS, real-time guarantees, control and fleet operation are outside the evidence. |
 
-The final typed run used PX4 `48837227a15fb0e115cdaf6c1315f61d68d02f34`.
+One recorded typed run used PX4 `48837227a15fb0e115cdaf6c1315f61d68d02f34`.
 Boot time advanced from 3,248,000 to 4,096,000 µs. The offline Fast DDS
 codec reproduced the 128 messages with ordered SHA-256
 `cbac5a49c71328b1cf49440e46b3f4890c4d19fcb56df91644c1bb964bec7be2`.
@@ -48,6 +48,19 @@ and coverage gates, evaluates four system derivations and exercises isolated
 SIH and Lyrical on ARM64 Linux. Native PX4 trials require manual dispatch.
 The strict probes retain failing exit codes. CI performs no deployment.
 
+### Rust API migration
+
+All five crates inherit the [workspace lints](../Cargo.toml). Ringil takes
+the complete Clippy table and rustfmt settings from the pinned Galadril
+revision. It forbids unsafe code, denies undocumented public APIs and
+unexpected configurations, and additionally bans thread sleeps and
+Tokio channel blocking calls. See the [checks](../README.md#rust-quality-checks).
+
+`Reading::new` and `ImuStamp::new` expose `SampleError` so callers can
+distinguish temperature, source time, queue age and boot time failures.
+`FrameBuilder::new(id)?` now propagates pre-epoch and unrepresentable
+timestamps. Callers must handle the result before setting the payload.
+
 ## Remaining work and exit criteria
 
 | Area | Debt and evidence needed to close it |
@@ -58,7 +71,7 @@ The strict probes retain failing exit codes. CI performs no deployment.
 | Native Zenoh | Resolve the 76-byte raw payload against the 52-byte contract upstream and demonstrate recovery after router loss. Repeat both strict probes and test clock drift and reboot. Keep the EKF2 limitation explicit. |
 | Dependencies and CI | Preserve expiring PX4 artifacts and rotating ROS packages by digest. Test the deployment RMW 0.10.8 against the 0.10.9 trial and revisit Dora's Kilted feature and the prerelease Rust ORT binding. Build all Linux closures and run systemd under the intended sandbox. |
 | Dependency security | Both Cargo locks retain `lz4_flex` 0.10.0 through Zenoh. Treat [RUSTSEC-2026-0041](https://rustsec.org/advisories/RUSTSEC-2026-0041) as a deployment blocker. Require a compatible corrected transport in both locks and check the deployed binaries. See the [dependency review](qualification.md#dependency-review). |
-| Quality and telemetry | Review the 16 functions in the 10–30 CRAP band using the CI JSON report. Prioritize unexercised binary embedding encoding and camera error paths. Coverage uses executable lines and includes inline tests. Branch coverage, mutation testing, automated duplication analysis and prolonged collector loss remain open. |
+| Quality and telemetry | Compare the 16 functions in the local 10–30 CRAP band with the CI JSON report. Prioritize event loop failures and camera error paths. Coverage uses executable lines and includes inline tests. Branch coverage, mutation testing, automated duplication analysis and prolonged collector loss remain open. |
 | Safety and security | Preserve independent control through stalls and restarts. Demonstrate authenticated publishers, transport authorization, key rotation and fleet isolation before any network integration. Validate the EFI stop policy, recovery and provisioning on an isolated bench. |
 | Hardware and performance | Review model and SDK redistribution rights, GPU ABI, sustained CPU/GPU memory, thermal and power limits, real camera calibration and accuracy. Measure allocation jitter and end-to-end latency under saturation. Current logical worker budgets exclude other processes. |
 
