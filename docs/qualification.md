@@ -107,10 +107,17 @@ OS-assigned IPv4 loopback port. It repeats the live trial with an explicit
 endpoint and checks the parent IDs received from the source, bridge and
 observer. It never imports ambient OTLP credentials or external endpoints
 into the dataflow. The trace starts at the Unix socket reader. It covers
-neither the ROS subscriber nor PX4. With export enabled the measured p50,
-p95 and p99 were 0.818, 1.936 and 3.008 ms for 128 local round trips.
-The collector received all 384 expected spans. These are separate runs with
-uncontrolled scheduling. Their difference does not isolate exporter cost.
+neither the ROS subscriber nor PX4. With export enabled, each trial delivered
+128 local round trips, one GOL gap and all 384 expected spans. The two
+Nix trials also checked that every source trace ID was distinct.
+
+| Trial | p50 (ms) | p95 (ms) | p99 (ms) |
+| --- | ---: | ---: | ---: |
+| Initial gRPC capture | 0.818 | 1.936 | 3.008 |
+| Nix with trace identity checks | 0.761 | 1.761 | 3.738 |
+| Nix with per-message clock checks | 0.733 | 2.008 | 3.795 |
+
+Scheduling varied between trials. Their difference does not isolate exporter cost.
 
 The reference needs [Fast DDS 3.6.x and Micro XRCE Agent 3.0.2](https://docs.px4.io/main/en/middleware/uxrce_dds)
 with `CONFIG_UXRCE_DDS_CLIENT_USE_DDS_V3=y`. The upstream default is off.
@@ -124,9 +131,15 @@ domain 42, TCP loopback port 7447 and sensor-data QoS. The generated
 description and PX4 key for `/fmu/out/sensor_combined` agreed on
 `RIHS01_e8bb561edb3106315085519255a844e4420677c58bb5dece8f7e3005f9e91d4c`.
 The [observer](../tests/px4_observer.py) checks finite acceleration and
-angular rates and preserves boot microseconds. The reported RMW source
-timestamp numerically matched the boot microseconds at the measured endpoints.
-It cannot serve as a synchronized ROS epoch or a one-way latency measurement.
+angular rates and preserves boot microseconds. The receive-only probe
+checks that both clocks advance on every sample, including across the
+subscription interruption. It records the count of unequal pairs and
+extrema of the raw integer difference. On the instrumented run, all 128
+RMW source timestamps numerically matched the boot microseconds from
+2,928,000 through 3,776,000. Both extrema were zero. This does not
+establish a common epoch, synchronized ROS time or one-way latency.
+Only the boot time enters the analysis. The host rejects ambiguous clock
+frames and limits simulator diagnostics to 64 KiB per trial.
 The [publisher](https://github.com/PX4/PX4-Autopilot/blob/48837227a15fb0e115cdaf6c1315f61d68d02f34/src/modules/zenoh/publishers/zenoh_publisher.cpp)
 uses the PX4 high-resolution clock. Battery temperature was NaN in SIH, so
 the thermal scenario uses its own explicit ROS publisher.
@@ -209,7 +222,7 @@ to these boundaries.
   decisions including fallible propagation, and uses executable lines where
   branch counts are unavailable. CRAP is `CC + CC² × (1 − coverage)³`.
   Unmeasured functions and scores above 30 fail the check. The 10–30 band
-  requires review. On ARM64 Darwin, 36 Rust tests and 16 Python tests passed.
+  requires review. On ARM64 Darwin, 36 Rust tests and 19 Python tests passed.
   LLVM covered 2,232 of 2,449 executable lines in crate source trees (91.1%,
   including inline tests and excluding examples). Of 137 functions, zero were unmapped, 15 scored 10–30,
   and none exceeded 30. The highest score was 26 for the wire class match.
