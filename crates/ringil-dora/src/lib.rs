@@ -52,7 +52,7 @@ mod tests {
     fn only_the_compiled_contract_and_current_span_own_output_metadata()
     -> anyhow::Result<()> {
         let owner =
-            ModuleVersion::new("ringil.imu".parse()?, Version::new(1, 1, 0))
+            ModuleVersion::new("ringil.imu".parse()?, Version::new(1, 2, 0))
                 .reference("ImuInterval".parse()?);
         let digest = "d".repeat(64);
         let provenance = Provenance::new(&owner, &digest)?;

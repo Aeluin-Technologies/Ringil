@@ -134,6 +134,16 @@ fn sensor_combined_checks_layout_type_and_relative_time_before_admission()
     assert!(decode(&array, "foreign").is_err());
     let mut padded = raw.clone();
     padded.resize(76, 0);
+    for (index, value) in [(1, 0), (2, 1), (3, 1)] {
+        let mut alternate = raw.clone();
+        *alternate
+            .get_mut(index)
+            .ok_or_else(|| anyhow::anyhow!("short header"))? = value;
+        assert!(
+            decode(&UInt8Array::from(alternate), TYPE_HASH).is_err(),
+            "unsupported CDR header octet {index}"
+        );
+    }
     let mut bad_header = raw;
     *bad_header
         .first_mut()

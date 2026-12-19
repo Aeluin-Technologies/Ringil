@@ -4,7 +4,7 @@ use std::num::NonZeroUsize;
 
 use crate::{
     Event, ImuEvent, ImuSample, Reading,
-    gol::{IMU_SOURCE, ImuRules, Rules, SOURCE},
+    gol::{IMU_SOURCE, ImuRules, THERMAL_SOURCE, ThermalRules},
 };
 use anyhow::{Context, Result, ensure};
 use galadril_ontology::SymbolRef;
@@ -18,7 +18,7 @@ use vision_orchestration::{
 /// No external caller can replace a worker or present a foreign ticket.
 pub struct Pipeline {
     supervisor: Supervisor,
-    thermal: Option<Stream<Rules>>,
+    thermal: Option<Stream<ThermalRules>>,
     imu: Option<Stream<ImuRules>>,
 }
 
@@ -114,7 +114,7 @@ impl Pipeline {
     }
 
     pub fn admit_thermal(&mut self) -> Result<ThermalContract<'_>> {
-        self.load_thermal(SOURCE)
+        self.load_thermal(THERMAL_SOURCE)
     }
 
     fn load_thermal(&mut self, source: &str) -> Result<ThermalContract<'_>> {
@@ -123,7 +123,7 @@ impl Pipeline {
             &mut self.supervisor,
             "thermal",
             source,
-            Rules::compile,
+            ThermalRules::compile,
         )?);
         Ok(ThermalContract {
             observation: stream.rules.checks.owner(),
@@ -184,7 +184,7 @@ impl Pipeline {
 #[test]
 fn rejected_fact_releases_worker_and_preserves_watermark() -> Result<()> {
     use std::time::Duration;
-    let source = SOURCE.replace("derive BelowRange", "invariant SensorCeiling on Observation { millicelsius <= 52000 } derive BelowRange");
+    let source = THERMAL_SOURCE.replace("derive BelowRange", "invariant SensorCeiling on Observation { millicelsius <= 52000 } derive BelowRange");
     let mut pipeline = Pipeline::new(Pipeline::BUDGET);
     pipeline.load_thermal(&source)?;
     pipeline.process_thermal(Reading::new(1, 21.0, Duration::ZERO)?)?;
