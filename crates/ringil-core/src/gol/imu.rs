@@ -9,6 +9,8 @@ use galadril_ontology::{
     validation::{Contract, Limits, Scalar},
 };
 
+pub(crate) const IMU_SOURCE: &str = include_str!("../../ontology/imu.gol");
+
 pub(crate) struct ImuRules {
     gap: Condition,
     clipping: Condition,
@@ -130,7 +132,6 @@ impl ImuRules {
 
 #[test]
 fn clipping_and_sample_invariants_are_bound_to_compiled_gol() -> Result<()> {
-    use super::IMU_SOURCE;
     use crate::ImuVector;
     let rules = ImuRules::compile(&IMU_SOURCE
         .replace("gyro_clipping > 0", "gyro_clipping > 1")
@@ -157,5 +158,18 @@ fn clipping_and_sample_invariants_are_bound_to_compiled_gol() -> Result<()> {
     reading.gyro_rad_s.clipped_axes = 0;
     reading.gyro_rad_s.calibration_count = 6;
     assert!(rules.clipped(&reading).is_err());
+    Ok(())
+}
+
+#[test]
+fn sample_gap_is_a_checked_ontology_predicate() -> Result<()> {
+    let rules = ImuRules::compile(&IMU_SOURCE.replace("20000", "15000"))?;
+    assert!(!rules.interrupted(30_000, 14_999)?);
+    assert!(rules.interrupted(30_000, 15_000)?);
+    assert!(rules.interrupted(30_000, 0).is_err());
+    assert!(ImuRules::compile(&IMU_SOURCE.replace("20000", "0")).is_err());
+    assert!(
+        ImuRules::compile(&IMU_SOURCE.replace(">= 20000", "< 20000")).is_err()
+    );
     Ok(())
 }

@@ -276,3 +276,27 @@ fn shared_runtime_sustains_twenty_minutes_of_interleaved_sensor_time()
     println!("{report:?}");
     Ok(())
 }
+
+#[test]
+fn admissions_bind_each_gol_owner_to_the_loaded_module() -> anyhow::Result<()>
+{
+    use galadril_ontology::{ModuleVersion, Version};
+    let mut pipeline = Pipeline::new(Pipeline::COMBINED_BUDGET);
+    let thermal = pipeline.admit_thermal()?;
+    let module =
+        ModuleVersion::new("ringil.telemetry".parse()?, Version::new(2, 0, 0));
+    assert_eq!(
+        thermal.observation,
+        &module.reference("Observation".parse()?)
+    );
+    assert_eq!(
+        thermal.constraint,
+        &module.reference("OperationalConstraint".parse()?)
+    );
+    let imu = pipeline.admit_imu()?;
+    let module =
+        ModuleVersion::new("ringil.imu".parse()?, Version::new(1, 2, 0));
+    assert_eq!(imu.sample, &module.reference("ImuSample".parse()?));
+    assert_eq!(imu.interval, &module.reference("ImuInterval".parse()?));
+    Ok(())
+}
