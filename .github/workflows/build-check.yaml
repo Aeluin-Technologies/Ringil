@@ -25,17 +25,43 @@ jobs:
       - name: Check flakes
         run: nix flake check --accept-flake-config
 
-      - name: Check format
-        run: nix run .#test --accept-flake-config
+      - name: Check workspace, policies and strict coverage scores
+        run: nix run .#test --accept-flake-config -- --coverage
 
-      - name: Evaluate dev configuration
-        run: |
-          nix-instantiate --eval -E '(builtins.getFlake (toString ./.)).nixosConfigurations.dev-drone.config.system.build.toplevel' \
-            --impure \
-            --accept-flake-config
+      - name: Preserve coverage evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ringil-coverage
+          path: |
+            target/coverage.*/coverage.info
+            target/coverage.*/coverage.json
+          if-no-files-found: error
 
-      - name: Evaluate prod-swarm configuration
+  profiles:
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [dev-drone, sim-drone, prod-swarm, prod-swarm-firmware-signed]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: cachix/install-nix-action@v31
+      - name: Force the complete system derivation
+        run: nix eval --raw ".#nixosConfigurations.${{ matrix.profile }}.config.system.build.toplevel.drvPath"
+
+  simulation:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v6
+      - uses: cachix/install-nix-action@v31
+      - run: python3 -B tests/sitl.py
+      - run: nix run .#test --accept-flake-config
+      - run: python3 -B tests/lyrical.py
+      - name: Qualify native PX4 on demand
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          nix-instantiate --eval -E '(builtins.getFlake (toString ./.)).nixosConfigurations.prod-swarm.config.system.build.toplevel' \
-            --impure \
-            --accept-flake-config
+          python3 -B tests/px4_native.py
+          python3 -B tests/px4_native.py --router-restart

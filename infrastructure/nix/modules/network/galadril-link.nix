@@ -3,16 +3,16 @@
   lib,
   galadrilConfig,
   ...
-}: {
-  networking.wireguard.interfaces = {
+}: let
+  enabled = galadrilConfig.publicKey != "";
+in {
+  networking.wireguard.interfaces = lib.mkIf enabled {
     wg-galadril = {
       ips = ["10.100.0.10/24"];
       privateKeyFile = "/run/wireguard/private.key";
 
       preSetup = ''
-        while [ ! -f /run/wireguard/private.key ]; do
-          sleep 0.1
-        done
+        test -s /run/wireguard/private.key || exit 1
       '';
 
       peers = [
@@ -26,7 +26,7 @@
     };
   };
 
-  systemd.services."wireguard-wg-galadril" = {
+  systemd.services."wireguard-wg-galadril" = lib.mkIf enabled {
     after = ["unlock-wg-key.service"];
     requires = ["unlock-wg-key.service"];
   };

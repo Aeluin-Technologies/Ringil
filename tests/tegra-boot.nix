@@ -8,14 +8,11 @@ let
   };
   packages = {
     nvidia-jetpack = {
-      cudaPackages.cudatoolkit = "cuda";
-      tensorrt = "tensorrt";
       tegra-eeprom-tool = "tegra-eeprom-tool";
     };
     pciutils = "pciutils";
     usbutils = "usbutils";
   };
-  inputs.nix-ros-overlay.overlays.default = "ros-overlay";
   configFor = mode: signing: {
     ringil.env.mode = mode;
     ringil.tegra.signing.enable = signing;
@@ -29,7 +26,8 @@ let
     };
   jetsonFor = mode: signing:
     import ../infrastructure/nix/hardware/jetson.nix {
-      inherit lib inputs;
+      inherit lib;
+      pkgs = packages;
       config = configFor mode signing;
     };
   productionBoot = bootFor "prod";
@@ -38,6 +36,8 @@ let
   signedJetson = jetsonFor "prod" true;
   developmentJetson = jetsonFor "dev" false;
 in
+  assert developmentJetson.hardware.nvidia-jetpack.majorVersion == "7";
+  assert productionJetson.hardware.nvidia-jetpack.majorVersion == "7";
   assert productionBoot.boot.loader.systemd-boot.enable;
   assert developmentBoot.boot.loader.systemd-boot.enable;
   assert !(productionBoot.boot ? lanzaboote);
