@@ -78,3 +78,12 @@ fn imu_clock_is_monotone_and_separate_from_wall_time() -> anyhow::Result<()> {
     assert_eq!(pipeline.observe(ImuStamp::new(43_999)?)?, Continuity::Gap);
     Ok(())
 }
+
+#[test]
+fn imu_intervals_keep_the_full_boot_domain() -> anyhow::Result<()> {
+    use ringil_bridge::{Continuity, ImuStamp};
+    let mut pipeline = Pipeline::start_imu(Pipeline::BUDGET)?;
+    assert_eq!(pipeline.observe(ImuStamp::new(1)?)?, Continuity::First);
+    assert_eq!(pipeline.observe(ImuStamp::new(u64::MAX)?)?, Continuity::Gap);
+    Ok(())
+}

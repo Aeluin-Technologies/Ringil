@@ -1,4 +1,4 @@
-ontology ringil.telemetry version "1.0.0" {
+ontology ringil.telemetry version "1.1.0" {
     entity Drone { key serial: String; }
     entity Sensor {
         key serial: String;
@@ -17,6 +17,8 @@ ontology ringil.telemetry version "1.0.0" {
         field cold: bool;
         field hot: bool;
     }
+    invariant TimeSet on Observation { timestamp_ns > 0 }
+    invariant ExclusiveState on Observation { !(cold && hot) }
     derive BelowRange on Observation.cold: bool = millicelsius < -20000;
     derive AboveRange on Observation.hot: bool = millicelsius >= 60000;
     enum ThermalState { Cold, Nominal, Hot }

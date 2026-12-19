@@ -3,7 +3,7 @@ use std::num::NonZeroUsize;
 
 use crate::{
     Continuity, Event, ImuStamp, Reading,
-    gol::{IMU_SOURCE, Rules, SOURCE, gap_limit},
+    gol::{IMU_SOURCE, ImuRules, Rules, SOURCE},
 };
 use anyhow::{Result, ensure};
 use sha2::{Digest, Sha256};
@@ -20,7 +20,7 @@ pub struct Pipeline {
 
 pub struct ImuPipeline {
     stream: Stream,
-    gap_us: u64,
+    rules: ImuRules,
 }
 
 struct Stream {
@@ -64,15 +64,16 @@ impl Stream {
     fn evaluate<T>(
         &mut self,
         time: u64,
-        apply: impl FnOnce(Option<u64>) -> T,
+        apply: impl FnOnce(Option<u64>) -> Result<T>,
     ) -> Result<T> {
         ensure!(time > self.watermark, "stale or duplicate reading");
         let ticket = self.supervisor.begin(self.worker)?;
         let result =
             apply((self.watermark != 0).then_some(time - self.watermark));
         ensure!(self.supervisor.finish(ticket)?, "result fenced");
+        let accepted = result?;
         self.watermark = time;
-        Ok(result)
+        Ok(accepted)
     }
 }
 
@@ -84,9 +85,11 @@ impl ImuPipeline {
     pub fn observe(&mut self, stamp: ImuStamp) -> Result<Continuity> {
         self.stream
             .evaluate(stamp.boot_us(), |elapsed| match elapsed {
-                None => Continuity::First,
-                Some(dt) if dt >= self.gap_us => Continuity::Gap,
-                Some(_) => Continuity::Continuous,
+                None => Ok(Continuity::First),
+                Some(dt) if self.rules.interrupted(stamp.boot_us(), dt)? => {
+                    Ok(Continuity::Gap)
+                },
+                Some(_) => Ok(Continuity::Continuous),
             })
     }
 }
@@ -104,11 +107,11 @@ impl Pipeline {
     }
 
     pub fn start_imu(capacity: ResourceVector) -> Result<ImuPipeline> {
-        let gap_us = gap_limit(IMU_SOURCE)?;
+        let rules = ImuRules::compile(IMU_SOURCE)?;
         let digest = Sha256::digest(IMU_SOURCE.as_bytes()).into();
         Ok(ImuPipeline {
             stream: Stream::admit(capacity, "imu", digest)?,
-            gap_us,
+            rules,
         })
     }
 
@@ -126,4 +129,20 @@ impl Pipeline {
             source_sha256: self.rules.digest,
         })
     }
+}
+
+#[test]
+fn rejected_fact_releases_worker_and_preserves_watermark() -> Result<()> {
+    let source = SOURCE.replace("derive BelowRange", "invariant SensorCeiling on Observation { millicelsius <= 52000 } derive BelowRange");
+    let rules = Rules::compile(&source)?;
+    let mut pipeline = Pipeline {
+        stream: Stream::admit(Pipeline::BUDGET, "thermal", rules.digest)?,
+        rules,
+    };
+    pipeline.process(Reading::new(1, 21.0)?)?;
+    assert!(pipeline.process(Reading::new(3, 53.0)?).is_err());
+    let corrected = Reading::new(2, 52.0)?;
+    assert_eq!(pipeline.process(corrected)?.reading, corrected);
+    assert!(pipeline.process(corrected).is_err());
+    Ok(())
 }
