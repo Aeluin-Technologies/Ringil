@@ -9,9 +9,9 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-anyhow = "1"
+anyhow.workspace = true
 dora-node-api.workspace = true
-serde_json = "1"
+serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-opentelemetry = { version = "0.33", default-features = false }
