@@ -11,12 +11,12 @@ use dora_node_api::{
     dora_core::config::DataId,
 };
 use galadril_telemetry::{ConfigureTelemetry, TelemetryConfig};
-use image::{DynamicImage, RgbImage};
 use ringil_core::{Obstacle, ObstacleContract};
 use ringil_dora::{
     Provenance,
     telemetry::{DoraTrace, with_telemetry},
 };
+use ringil_perception::{CameraFrame, MAX_DETECTIONS, PixelOrder};
 
 use ringil_perception::events::InstinctEvent;
 use ringil_perception::pipeline::InstinctPipeline;
@@ -44,6 +44,8 @@ fn run() -> anyhow::Result<()> {
     let published = meter.u64_counter("ringil.perception.obstacles").build();
     let mut pipeline = InstinctPipeline::new().map_err(inference_error)?;
     let output = DataId::from("obstacles");
+    // Up to one obstacle, one person event and one previous loss per admitted row.
+    let mut observations = Vec::with_capacity(3 * MAX_DETECTIONS);
     let (mut node, mut events) = DoraNode::init_from_env_force()?;
     tracing::info!(source_sha256 = contract.source_hash(), "perception ready");
 
@@ -73,8 +75,10 @@ fn run() -> anyhow::Result<()> {
                 continue;
             },
         };
-        let events = pipeline.process_frame(image).map_err(inference_error)?;
-        let result = encode_obstacles_to_arrow(&contract, &events);
+        pipeline
+            .process_camera(image, &mut observations)
+            .map_err(inference_error)?;
+        let result = encode_obstacles_to_arrow(&contract, &observations);
         duration.record(start.elapsed().as_secs_f64(), &[]);
         match result {
             Ok(Some(batch)) => {
@@ -130,9 +134,11 @@ fn column<'a, T: Array + 'static>(
         .ok_or_else(|| anyhow::anyhow!("invalid Image.{name}"))
 }
 
-/// One owned RGB buffer is required by the inference API. Validate the entire
-/// layout first so padding or a malformed list cannot shift pixel boundaries.
-fn decode_ros2_image(data: &Arc<dyn Array>) -> anyhow::Result<DynamicImage> {
+/// Keep the Arrow owner alive until inference completes. A sliced List may
+/// share its child buffer with unrelated rows and nulls outside the frame.
+fn decode_ros2_image(
+    data: &Arc<dyn Array>,
+) -> anyhow::Result<CameraFrame<'_>> {
     let row = data
         .as_any()
         .downcast_ref::<StructArray>()
@@ -145,44 +151,34 @@ fn decode_ros2_image(data: &Arc<dyn Array>) -> anyhow::Result<DynamicImage> {
         row, "encoding",
     )?
     .value(0);
-    anyhow::ensure!(
-        matches!(encoding, "rgb8" | "bgr8"),
-        "unsupported Image encoding"
-    );
-    anyhow::ensure!(
-        (1..=8192).contains(&width)
-            && (1..=8192).contains(&height)
-            && step >= width * 3,
-        "invalid dimensions or stride"
-    );
-    let list = column::<ListArray>(row, "data")?.value(0);
+    let order = match encoding {
+        "rgb8" => PixelOrder::Rgb,
+        "bgr8" => PixelOrder::Bgr,
+        _ => anyhow::bail!("unsupported Image encoding"),
+    };
+    let list = column::<ListArray>(row, "data")?;
+    let [start, end] = list.value_offsets() else {
+        anyhow::bail!("invalid image offsets")
+    };
+    let (start, end) = (usize::try_from(*start)?, usize::try_from(*end)?);
     let raw = list
+        .values()
         .as_any()
         .downcast_ref::<UInt8Array>()
         .ok_or_else(|| anyhow::anyhow!("expected bytes"))?;
-    let size = u64::from(step) * u64::from(height);
-    anyhow::ensure!(
-        size <= 32 * 1024 * 1024
-            && raw.len() == usize::try_from(size)?
-            && raw.null_count() == 0,
-        "invalid image payload"
-    );
-    let row_bytes = usize::try_from(width * 3)?;
-    let mut pixels = Vec::with_capacity(row_bytes * usize::try_from(height)?);
-    for line in raw.values().chunks_exact(usize::try_from(step)?) {
-        pixels.extend_from_slice(
-            line.get(..row_bytes)
-                .ok_or_else(|| anyhow::anyhow!("short scanline"))?,
+    let bytes = raw
+        .values()
+        .get(start..end)
+        .ok_or_else(|| anyhow::anyhow!("invalid image range"))?;
+    let frame = CameraFrame::new(width, height, step, order, bytes)
+        .map_err(inference_error)?;
+    if let Some(nulls) = raw.nulls() {
+        anyhow::ensure!(
+            nulls.slice(start, bytes.len()).null_count() == 0,
+            "null camera pixel"
         );
     }
-    if encoding == "bgr8" {
-        for [blue, _, red] in pixels.as_chunks_mut::<3>().0 {
-            std::mem::swap(blue, red);
-        }
-    }
-    RgbImage::from_raw(width, height, pixels)
-        .map(DynamicImage::ImageRgb8)
-        .ok_or_else(|| anyhow::anyhow!("invalid RGB dimensions"))
+    Ok(frame)
 }
 
 /// Only a complete, validated observation batch can leave the tracker.
@@ -273,8 +269,12 @@ mod tests {
         step: u32,
         bytes: Vec<Option<u8>>,
     ) -> Arc<dyn Array> {
-        let pixels =
-            ListArray::from_iter_primitive::<UInt8Type, _, _>([Some(bytes)]);
+        let pixels = ListArray::from_iter_primitive::<UInt8Type, _, _>([
+            Some(vec![None, Some(99)]),
+            Some(bytes),
+            Some(vec![None]),
+        ])
+        .slice(1, 1);
         Arc::new(StructArray::from(vec![
             (
                 Arc::new(Field::new("height", DataType::UInt32, false)),
@@ -309,8 +309,20 @@ mod tests {
         assert!(decode_ros2_image(&image("mono8", 3, bytes.clone())).is_err());
         assert!(decode_ros2_image(&image("rgb8", 4, bytes.clone())).is_err());
         assert!(decode_ros2_image(&image("rgb8", 3, vec![None; 3])).is_err());
-        let frame = image("bgr8", 3, bytes);
-        assert_eq!(decode_ros2_image(&frame)?.as_bytes(), &[1, 2, 3]);
+        let frame =
+            image("bgr8", 4, vec![Some(3), Some(2), Some(1), Some(42)]);
+        let row = frame
+            .as_any()
+            .downcast_ref::<StructArray>()
+            .ok_or_else(|| anyhow::anyhow!("bad struct"))?;
+        let data = column::<ListArray>(row, "data")?.value(0);
+        let raw = data
+            .as_any()
+            .downcast_ref::<UInt8Array>()
+            .ok_or_else(|| anyhow::anyhow!("bad data"))?;
+        let view = decode_ros2_image(&frame)?;
+        assert_eq!(view.as_bytes().as_ptr(), raw.values().as_ptr());
+        assert_eq!(view.as_bytes(), &[3, 2, 1, 42]);
         assert!(decode_ros2_image(&frame.slice(0, 0)).is_err());
         Ok(())
     }
@@ -337,24 +349,34 @@ fn dora_keeps_the_track_across_two_images() -> anyhow::Result<()> {
         field("step",json!("UInt32")),field("encoding",json!("Utf8")),
         field("data",json!({"List":field("item",json!("UInt8"))})),
     ]});
-    let frame = |time, stamp| TimedIncomingEvent {
-        time_offset_secs: time,
-        event: IncomingEvent::Input {
-            id: "image".into(),
-            metadata: Some(
-                [("timestamp_ns".to_owned(), Parameter::Integer(stamp))]
-                    .into_iter()
-                    .collect(),
-            ),
-            data: Some(Box::new(InputData::JsonObject {
-                data: json!([{"width":64,"height":64,"step":192,"encoding":"rgb8","data":vec![0u8;64*64*3]}]),
-                data_type: Some(schema.clone()),
-            })),
-        },
+    let frame = |time, stamp, encoding| {
+        let mut pixels = vec![0u8; 64 * 193];
+        *pixels
+            .get_mut(63 * 193 + 2)
+            .ok_or_else(|| anyhow::anyhow!("missing test pixel"))? = 255;
+        Ok::<_, anyhow::Error>(TimedIncomingEvent {
+            time_offset_secs: time,
+            event: IncomingEvent::Input {
+                id: "image".into(),
+                metadata: Some(
+                    [("timestamp_ns".to_owned(), Parameter::Integer(stamp))]
+                        .into_iter()
+                        .collect(),
+                ),
+                data: Some(Box::new(InputData::JsonObject {
+                    data: json!([{"width":64,"height":64,"step":193,"encoding":encoding,"data":pixels}]),
+                    data_type: Some(schema.clone()),
+                })),
+            },
+        })
     };
     let mut input = IntegrationTestInput::new(
         "perception".parse()?,
-        vec![frame(0.01, 42), frame(0.08, -1), frame(0.15, 43)],
+        vec![
+            frame(0.01, 42, "bgr8")?,
+            frame(0.08, -1, "rgb8")?,
+            frame(0.15, 43, "rgb8")?,
+        ],
     );
     input.outputs.insert("obstacles".into());
     let (tx, mut rx) = output_channel();
@@ -366,11 +388,12 @@ fn dora_keeps_the_track_across_two_images() -> anyhow::Result<()> {
     main()?;
     let outputs = drain_outputs(&mut rx);
     assert_eq!(outputs.len(), 2);
-    for row in &outputs {
+    for (row, confidence) in outputs.iter().zip([0.75, 0.5625]) {
         let obstacle = row
             .get("data")
             .and_then(|v| v.get(0))
             .ok_or_else(|| anyhow::anyhow!("no obstacle"))?;
+        assert_eq!(obstacle.get("confidence"), Some(&json!(confidence)));
         assert_eq!(obstacle.get("class"), Some(&json!(0)));
         assert_eq!(obstacle.get("width"), Some(&json!(48.0)));
         assert_eq!(obstacle.get("id"), Some(&json!(1)));

@@ -7,14 +7,30 @@ import numpy as np
 from onnx import TensorProto, checker, helper, numpy_helper, save
 
 
-def fixture(path, size, outputs, metadata=None):
+def fixture(path, size, outputs, metadata=None, *, pixel_score=False):
     """Expose the exact model I/O shapes through the real runtime."""
     tensors = [numpy_helper.from_array(data, name=f"output{i}") for i, data in enumerate(outputs)]
+    nodes = []
+    initializers = tensors
+    if pixel_score:
+        # Sampling the last row makes a wrong stride observable after inference.
+        indices = np.arange(1, 4, dtype=np.int64) * size**2 - size
+        weights = np.zeros((3, 6), dtype=np.float32)
+        weights[:, 4] = [0.25, 0.125, 0.0625]
+        initializers = [numpy_helper.from_array(indices, "indices"),
+                        numpy_helper.from_array(weights, "weights"),
+                        numpy_helper.from_array(outputs[0], "baseline")]
+        nodes = [
+            helper.make_node("Flatten", ["images"], ["planes"]),
+            helper.make_node("Gather", ["planes", "indices"], ["pixel"], axis=1),
+            helper.make_node("MatMul", ["pixel", "weights"], ["signal"]),
+            helper.make_node("Add", ["baseline", "signal"], ["output0"]),
+        ]
     graph = helper.make_graph(
-        [], "ringil_contract",
+        nodes, "ringil_contract",
         [helper.make_tensor_value_info("images", TensorProto.FLOAT, [1, 3, size, size])],
         [helper.make_tensor_value_info(t.name, t.data_type, list(t.dims)) for t in tensors],
-        initializer=tensors,
+        initializer=initializers,
     )
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=9)
     helper.set_model_props(model, metadata or {})
@@ -27,11 +43,11 @@ def fixture(path, size, outputs, metadata=None):
 def generate(root):
     models = root / "buffalo_s"
     models.mkdir(parents=True, exist_ok=True)
-    detection = np.array([[[8, 8, 56, 56, 0.9, 0]]], dtype=np.float32)
+    detection = np.array([[[8, 8, 56, 56, 0.5, 0]]], dtype=np.float32)
     fixture(root / "yolo26s.onnx", 64, [detection], {
         "task": "detect", "stride": "32", "imgsz": "[64, 64]", "batch": "1",
         "names": "{0: 'person'}", "end2end": "True", "channels": "3",
-    })
+    }, pixel_score=True)
     detection[0, 0, 0] = np.nan
     fixture(root / "invalid.onnx", 64, [detection])
     heads = [np.zeros((n, width), dtype=np.float32)

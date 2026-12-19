@@ -257,8 +257,8 @@ They skipped additional observation invariants. The new measurements
 include both Boolean evaluations and the full owner contract.
 
 These measurements exclude transport, camera and GPU latency. The bridge
-uses bounded queues. Arrow serialization, image conversion and inference
-still allocate. No hard real-time guarantee follows from these results.
+uses bounded queues. Arrow output serialization and inference still
+allocate. No hard real-time guarantee follows from these results.
 
 ### Perception
 
@@ -284,9 +284,10 @@ and check that the compiled contract changes its decision.
 
 ORT 1.27.1 CPU uses a single process environment through the pinned
 `ort` 2.0.0-rc.15 Rust binding. This prerelease remains a dependency.
-Tests generate constant ONNX graphs, check input layout and letterbox
-projection, reject malformed outputs and preserve a track across two valid
-Dora frames separated by an invalid timestamp. The optional worker has room for one waiting image. Embedding
+The synthetic ONNX detector computes confidence from a pixel on the
+last row. Two padded Dora frames in BGR and RGB order produce 0.75
+and 0.5625 while retaining the same track across a rejected timestamp.
+Tests also reject malformed model outputs. The optional worker has room for one waiting image. Embedding
 tests use generated values only. No identity data is transmitted.
 
 The [project YOLO26s release](https://github.com/Aeluin-Technologies/models/releases/tag/yolo26s)
@@ -300,6 +301,37 @@ from the repository root and export `MODEL_DIR="$PWD/models"` in the
 development shell. The installer refuses digest mismatch and existing
 destinations. It does not fetch identity models. Actual detector accuracy,
 real embedding models, TensorRT execution and GPU load remain unqualified.
+
+### Camera input and projection
+
+The [frame view](../crates/ringil-perception/src/frame.rs) borrows the
+selected Arrow byte range, including row padding. The adapter checks nulls
+inside that range and rejects invalid dimensions, strides and payloads
+above 32 MiB. The [projector](../crates/ringil-perception/src/models/yolo/input.rs)
+writes normalized RGB planes directly, reusing one scanline, per-axis
+triangle filter coefficients and the model input tensor. The synchronous
+path keeps no owned camera copy. Only a requested asynchronous embedding
+job needs an owned image after the inference call. Output events reuse
+caller storage. These guarantees do not extend to ONNX Runtime internals.
+
+The [pixel test](../crates/ringil-perception/src/models/yolo/pixel_tests.rs)
+compares all tensor values with the image library's triangle filter across
+changing shapes, channel orders and padding. It also checks that scratch
+buffer addresses remain stable. For the HD case use
+
+```sh
+cargo test --workspace --locked --offline --lib \
+  --config profile.test.package.ringil-perception.opt-level=3 \
+  --config profile.test.package.image.opt-level=3 \
+  hd_projection -- --nocapture
+```
+
+On ARM64 Darwin, 100 invocations of this test executable projected
+1920×1080 RGB into a 640×640 tensor. Warm projection p50, p95 and p99
+were 2.563, 2.987 and 4.838 ms. The independent oracle took 17.910,
+19.956 and 28.380 ms including its own padded image and tensor allocation.
+The oracle is a correctness reference. These numbers do not estimate
+a speedup over the former binary or include ONNX inference.
 
 ### Tracker saturation
 

@@ -2,9 +2,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 
+use crate::CameraFrame;
 use eyre::{Context, Result};
 use flume;
-use image::DynamicImage;
+use image::{DynamicImage, RgbImage};
 
 use crate::events::{InstinctEvent, ObjectClass, OrientedBoundingBox};
 use crate::models::buffalo::BuffaloExtractor;
@@ -71,17 +72,48 @@ impl InstinctPipeline {
         &mut self,
         image: DynamicImage,
     ) -> Result<Vec<InstinctEvent>> {
-        let detections = self.yolo.detect(&image)?;
-        let mut events = Vec::with_capacity(detections.len() * 2);
+        let rgb = image.into_rgb8();
+        self.detect(CameraFrame::rgb(&rgb)?)?;
+        let mut events = Vec::with_capacity(self.tracking_cache.len() * 2);
+        self.track(&mut events, || Ok(rgb))?;
+        Ok(events)
+    }
 
+    /// Synchronous callers retain ownership of both the camera frame and event buffer.
+    pub fn process_camera(
+        &mut self,
+        frame: CameraFrame<'_>,
+        events: &mut Vec<InstinctEvent>,
+    ) -> Result<()> {
+        events.clear();
+        self.detect(frame)?;
+        self.track(events, || frame.to_rgb())
+    }
+
+    fn detect(&mut self, frame: CameraFrame<'_>) -> Result<()> {
         self.tracking_cache.clear();
-        for (obb, score, cls) in &detections {
+        self.yolo.detect_frame(frame, |obb, score, class| {
             self.tracking_cache
-                .push((obb.to_tlwh(), *score, *cls as i64));
-        }
+                .push((obb.to_tlwh(), score, class as i64));
+        })
+    }
 
+    fn track(
+        &mut self,
+        events: &mut Vec<InstinctEvent>,
+        retain: impl FnOnce() -> Result<RgbImage>,
+    ) -> Result<()> {
         let active_tracks = self.tracker.update(&self.tracking_cache)?;
-        let shared_image = self.buffalo_tx.as_ref().map(|_| Arc::new(image));
+        let shared_image = if self.buffalo_tx.is_some()
+            && active_tracks.iter().any(|track| {
+                track.tracklet_len == 0
+                    && track.is_activated
+                    && track.class_id == ObjectClass::Person as i64
+            }) {
+            Some(Arc::new(DynamicImage::ImageRgb8(retain()?)))
+        } else {
+            None
+        };
 
         for track in active_tracks {
             let class = ObjectClass::from(track.class_id);
@@ -141,7 +173,7 @@ impl InstinctPipeline {
             events.push(InstinctEvent::TrackLost(lost_id));
         }
 
-        Ok(events)
+        Ok(())
     }
 
     fn spawn_buffalo_worker(
@@ -270,4 +302,36 @@ mod tests {
         assert!(pipeline.buffalo_tx.is_none());
         Ok(())
     }
+}
+
+#[cfg(all(test, feature = "onnx-tests"))]
+#[test]
+fn borrowed_frames_reuse_storage_and_never_repeat_stale_events() -> Result<()>
+{
+    use crate::{CameraFrame, MAX_DETECTIONS, PixelOrder};
+    let mut pipeline = InstinctPipeline::new()?;
+    let mut events = Vec::with_capacity(MAX_DETECTIONS * 3);
+    let buffers = (events.as_ptr(), pipeline.tracking_cache.as_ptr());
+    let mut bytes = vec![0u8; 64 * 193];
+    for (order, expected) in
+        [(PixelOrder::Rgb, 0.75), (PixelOrder::Bgr, 0.5625)]
+    {
+        *bytes
+            .get_mut(63 * 193)
+            .ok_or_else(|| eyre::eyre!("missing last row"))? = 255;
+        let frame = CameraFrame::new(64, 64, 193, order, &bytes)?;
+        pipeline.process_camera(frame, &mut events)?;
+        assert_eq!(events.len(), 2);
+        let Some(InstinctEvent::ObstacleDetected { id, confidence, .. }) =
+            events.first()
+        else {
+            eyre::bail!("missing detection")
+        };
+        assert_eq!((*id, *confidence), (1, expected));
+        assert_eq!(
+            buffers,
+            (events.as_ptr(), pipeline.tracking_cache.as_ptr())
+        );
+    }
+    Ok(())
 }
