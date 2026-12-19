@@ -424,7 +424,7 @@ maps Galadril guidance to these boundaries.
   branch counts are unavailable. CRAP is `CC + CC² × (1 − coverage)³`.
   Unmeasured functions and scores above 30 fail the check. The 10–30 band
   requires review. On ARM64 Darwin, 65 Rust tests and 38 Python tests passed.
-  LLVM covered 3,494 of 3,673 executable lines in crate source trees (95.1%,
+  LLVM covered 3,499 of 3,675 executable lines in crate source trees (95.2%,
   including inline tests and excluding examples). Of 205 functions, zero were unmapped, 16 scored 10–30,
   and none exceeded 30. The highest score was 26 for the wire class match.
   The class match has full line coverage and an exhaustive wire-ID test.

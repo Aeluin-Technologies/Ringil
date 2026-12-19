@@ -82,13 +82,15 @@ mod tests {
     #[test]
     fn authenticated_roundtrip_rejects_truncation_and_mutation() -> Result<()>
     {
-        let codec = PayloadEncryptor::new(&[5; 32]);
+        let codec = PayloadEncryptor::new(&rand::random());
         let frame = RingilFrame {
             source_node_id: 17,
             ..Default::default()
         };
         let mut bytes = codec.encrypt(&frame)?;
         assert_eq!(codec.decrypt(&bytes)?, frame);
+        let other = PayloadEncryptor::new(&rand::random());
+        assert!(other.decrypt(&bytes).is_err());
         for size in 0..bytes.len() {
             assert!(
                 codec

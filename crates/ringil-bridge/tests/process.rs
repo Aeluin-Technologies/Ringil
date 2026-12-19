@@ -1,5 +1,6 @@
 //! Test configuration and graceful shutdown at the executable boundary.
 
+use std::io::Read;
 use std::path::Path;
 use std::process::Command;
 
@@ -47,16 +48,13 @@ fn combined_mode_keeps_imu_running_during_thermal_silence()
 fn verify_imu_replay(mode: &str) -> anyhow::Result<()> {
     let fixtures =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    let dir = std::env::temp_dir()
-        .join(format!("ringil{mode}-{}", std::process::id()));
-    std::fs::create_dir(&dir)?;
-    let output = dir.join("combined.jsonl");
+    let mut output = tempfile::NamedTempFile::new()?;
     let mut process = Command::new(env!("CARGO_BIN_EXE_ringil-bridge"));
     process
         .arg(mode)
         .env_clear()
         .env("DORA_TEST_WITH_INPUTS", fixtures.join("imu.json"))
-        .env("DORA_TEST_WRITE_OUTPUTS_TO", &output);
+        .env("DORA_TEST_WRITE_OUTPUTS_TO", output.path());
     if mode == "--combined" {
         process
             .env("ROS_DOMAIN_ID", "42")
@@ -67,13 +65,11 @@ fn verify_imu_replay(mode: &str) -> anyhow::Result<()> {
         process.env("LLVM_PROFILE_FILE", path);
     }
     let outcome = process.output()?;
-    let payload = std::fs::read_to_string(&output);
-    if output.exists() {
-        std::fs::remove_file(output)?;
-    }
-    std::fs::remove_dir(dir)?;
     assert!(outcome.status.success(), "{outcome:?}");
-    let rows = payload?
+    let mut payload = String::new();
+    output.read_to_string(&mut payload)?;
+    output.close()?;
+    let rows = payload
         .lines()
         .map(serde_json::from_str::<serde_json::Value>)
         .collect::<Result<Vec<_>, _>>()?;

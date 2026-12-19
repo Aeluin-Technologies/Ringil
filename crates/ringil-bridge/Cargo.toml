@@ -21,6 +21,7 @@ ringil-core.workspace = true
 ringil-dora.workspace = true
 
 [dev-dependencies]
+tempfile = "3.27"
 galadril-ontology.workspace = true
 serde_json.workspace = true
 opentelemetry-proto = { version = "0.32", default-features = false, features = ["gen-tonic", "trace", "logs", "metrics"] }

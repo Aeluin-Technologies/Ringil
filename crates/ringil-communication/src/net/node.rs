@@ -186,7 +186,7 @@ async fn subscriptions_filter_cluster_and_reject_wrong_sender() -> Result<()> {
     }"#,
     )
     .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let node = SwarmNode::new(7, &[8; 32], config)
+    let node = SwarmNode::new(7, &rand::random(), config)
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     let mut rx = node.subscribe_system(Some(3)).await?;
