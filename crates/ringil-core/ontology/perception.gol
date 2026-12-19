@@ -1,0 +1,15 @@
+ontology ringil.perception version "1.0.0" {
+    entity Obstacle {
+        field id: u64;
+        field class: u8;
+        field cx_millipixels: i32;
+        field cy_millipixels: i32;
+        field width_millipixels: i32;
+        field height_millipixels: i32;
+        field confidence_ppb: i32;
+    }
+    invariant Tracked on Obstacle { id > 0 }
+    invariant PixelCenter on Obstacle { cx_millipixels >= 0 && cy_millipixels >= 0 }
+    invariant PositiveExtent on Obstacle { width_millipixels > 0 && height_millipixels > 0 }
+    invariant Probability on Obstacle { confidence_ppb >= 0 && confidence_ppb <= 1000000000 }
+}

@@ -1,0 +1,20 @@
+[package]
+name = "ringil-core"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+num-traits.workspace = true
+thiserror = "2"
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+tracing.workspace = true
+galadril-ontology.workspace = true
+vision-orchestration.workspace = true

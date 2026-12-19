@@ -1,20 +1,107 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/ringil-core",
+    "crates/ringil-dora",
     "crates/ringil-bridge",
     "crates/ringil-communication",
     "crates/ringil-perception",
-    # "crates/ringil-spirit",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-license = ""
-repository = "https://github.com/RealHinome/Ringil"
+license-file = "LICENSE"
+repository = "https://github.com/Aeluin-Technologies/Ringil"
 
 [workspace.dependencies]
-flume = "0.12"
+num-traits = "0.2"
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ringil-core = { path = "crates/ringil-core" }
+ringil-dora = { path = "crates/ringil-dora" }
+galadril-ontology = { git = "https://github.com/Aeluin-Technologies/Galadril.git", rev = "f7a228e171809e00965dfffd974b85db341f2195", default-features = false, features = ["parser", "archive"] }
+galadril-telemetry = { git = "https://github.com/Aeluin-Technologies/Galadril.git", rev = "f7a228e171809e00965dfffd974b85db341f2195" }
+vision-orchestration = { git = "https://github.com/Aeluin-Technologies/Galadril.git", rev = "f7a228e171809e00965dfffd974b85db341f2195" }
+opentelemetry = { version = "0.32", default-features = false, features = ["trace", "metrics"] }
+dora-node-api = { version = "=1.2.0", default-features = false, features = ["arrow-v59"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tracing = "0.1"
+
+[workspace.lints.rust]
+unexpected_cfgs = "deny"
+missing_docs = "deny"
+unsafe_code = "forbid"
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+unfulfilled_lint_expectations = "deny"
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "deny"
+bare_urls = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+as_ptr_cast_mut = "deny"
+await_holding_invalid_type = "deny"
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+bool_to_int_with_if = "deny"
+borrow_as_ptr = "deny"
+case_sensitive_file_extension_comparisons = "deny"
+cast_possible_truncation = "deny"
+cast_possible_wrap = "deny"
+cast_ptr_alignment = "deny"
+cast_sign_loss = "deny"
+cast_slice_different_sizes = "deny"
+checked_conversions = "deny"
+clone_on_copy = "deny"
+clone_on_ref_ptr = "deny"
+cloned_instead_of_copied = "deny"
+dbg_macro = "deny"
+disallowed_methods = "deny"
+disallowed_types = "deny"
+expect_used = "deny"
+expl_impl_clone_on_copy = "deny"
+fn_to_numeric_cast_any = "deny"
+implicit_clone = "deny"
+indexing_slicing = "deny"
+inefficient_to_string = "deny"
+invalid_upcast_comparisons = "deny"
+large_enum_variant = "deny"
+large_stack_arrays = "deny"
+large_stack_frames = "deny"
+let_underscore_must_use = "deny"
+lossy_float_literal = "deny"
+mem_forget = "deny"
+missing_errors_doc = "deny"
+missing_panics_doc = "deny"
+missing_safety_doc = "deny"
+mixed_read_write_in_expression = "deny"
+mutex_atomic = "deny"
+needless_pass_by_value = "deny"
+panic = "deny"
+ptr_as_ptr = "deny"
+rc_buffer = "deny"
+rc_mutex = "deny"
+redundant_clone = "deny"
+redundant_iter_cloned = "deny"
+rest_pat_in_fully_bound_structs = "deny"
+string_slice = "deny"
+todo = "deny"
+transmute_ptr_to_ptr = "deny"
+transmute_ptr_to_ref = "deny"
+undocumented_unsafe_blocks = "deny"
+unimplemented = "deny"
+unwrap_in_result = "deny"
+unwrap_used = "deny"
+
+[profile.dev]
+debug = 0
+incremental = false
 
 [profile.release]
 opt-level = 3

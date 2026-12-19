@@ -5,8 +5,6 @@
 }: let
   disk = "/dev/nvme0n1"; # nvme0n1 or mmcblk0
 in {
-  boot.initrd.systemd.enable = true;
-
   disko.devices.disk.main = {
     type = "disk";
     device = disk;
@@ -20,7 +18,7 @@ in {
             type = "filesystem";
             format = "vfat";
             mountpoint = "/boot";
-            mountOptions = ["umask=0077"];
+            mountOptions = ["umask=0077"] ++ lib.optional (config.ringil.env.mode == "prod") "ro";
           };
         };
         luks = {

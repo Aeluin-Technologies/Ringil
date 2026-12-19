@@ -1,0 +1,21 @@
+[package]
+name = "ringil-dora"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+dora-node-api.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-opentelemetry = { version = "0.33", default-features = false }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+galadril-ontology.workspace = true
+galadril-telemetry.workspace = true
+opentelemetry.workspace = true

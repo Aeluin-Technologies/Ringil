@@ -1,9 +1,14 @@
-{pkgs, ...}: {
+{
+  pkgs,
+  lib,
+  galadrilConfig,
+  ...
+}: {
   systemd.tmpfiles.rules = [
     "d /run/wireguard 0700 root root -"
   ];
 
-  systemd.services.unlock-wg-key = {
+  systemd.services.unlock-wg-key = lib.mkIf (galadrilConfig.publicKey != "") {
     description = "Unlock WireGuard key via TPM2";
 
     after = ["tpm2-abrmd.service"];

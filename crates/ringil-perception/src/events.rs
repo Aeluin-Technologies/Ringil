@@ -1,79 +1,23 @@
+pub use ringil_core::ObjectClass;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[repr(u8)]
-pub enum ObjectClass {
-    Person = 0,
-    Bicycle = 1,
-    Car = 2,
-    Motorcycle = 3,
-    Bus = 4,
-    Truck = 5,
-    Train = 6,
-    Animal = 7,
-    TrafficLight = 10,
-    FireHydrant = 11,
-    StopSign = 12,
-    ParkingMeter = 13,
-    Bench = 14,
-    Tree = 15,
-    Building = 16,
-    Fence = 17,
-    Pole = 20,
-    PowerLine = 21,
-    TrafficSign = 22,
-    Wall = 23,
-    Backpack = 30,
-    Umbrella = 31,
-    Handbag = 32,
-    Suitcase = 33,
-    TrashCan = 34,
-    Unknown = 255,
-}
-
-impl From<i64> for ObjectClass {
-    fn from(val: i64) -> Self {
-        match val {
-            0 => ObjectClass::Person,
-            1 => ObjectClass::Bicycle,
-            2 => ObjectClass::Car,
-            3 => ObjectClass::Motorcycle,
-            4 => ObjectClass::Bus,
-            5 => ObjectClass::Truck,
-            6 => ObjectClass::Train,
-            7 => ObjectClass::Animal,
-            10 => ObjectClass::TrafficLight,
-            11 => ObjectClass::FireHydrant,
-            12 => ObjectClass::StopSign,
-            13 => ObjectClass::ParkingMeter,
-            14 => ObjectClass::Bench,
-            15 => ObjectClass::Tree,
-            16 => ObjectClass::Building,
-            17 => ObjectClass::Fence,
-            20 => ObjectClass::Pole,
-            21 => ObjectClass::PowerLine,
-            22 => ObjectClass::TrafficSign,
-            23 => ObjectClass::Wall,
-            30 => ObjectClass::Backpack,
-            31 => ObjectClass::Umbrella,
-            32 => ObjectClass::Handbag,
-            33 => ObjectClass::Suitcase,
-            34 => ObjectClass::TrashCan,
-            _ => ObjectClass::Unknown,
-        }
-    }
-}
-
+/// Image-plane rectangle before projection to the tracker's enclosing box.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
 pub struct OrientedBoundingBox {
+    /// Horizontal centre in pixels from the left image edge.
     pub cx: f32,
+    /// Vertical centre in pixels from the top image edge.
     pub cy: f32,
+    /// Extent in pixels along the first local axis.
     pub width: f32,
+    /// Extent in pixels along the second local axis.
     pub height: f32,
+    /// Rotation in radians. The Arrow obstacle contract admits only zero.
     pub angle: f32,
 }
 
 impl OrientedBoundingBox {
+    /// Return the enclosing left, top, width and height in image pixels.
     pub fn to_tlwh(&self) -> [f32; 4] {
         let cos_a = self.angle.cos().abs();
         let sin_a = self.angle.sin().abs();
@@ -83,21 +27,34 @@ impl OrientedBoundingBox {
     }
 }
 
+/// Local tracking events. Only obstacle rows can cross the Arrow output.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum InstinctEvent {
+    /// One active track associated with an accepted detection.
     ObstacleDetected {
+        /// Tracker identity within this camera stream.
         id: u64,
+        /// Mapped Ringil class, including the unknown fallback.
         class: ObjectClass,
+        /// Estimated position in source image coordinates.
         obb: OrientedBoundingBox,
+        /// Score of the associated observation.
         confidence: f32,
     },
+    /// An active person track eligible for optional local extraction.
     PersonTracked {
+        /// Identifier linking the event to its originating track.
         track_id: u64,
+        /// Estimated position in source image coordinates.
         obb: OrientedBoundingBox,
     },
+    /// Asynchronous local result which may arrive after track loss.
     PersonIdentityExtracted {
+        /// Identifier linking the event to its originating track.
         track_id: u64,
+        /// Model-specific feature vector excluded from obstacle publication.
         embedding: Vec<f32>,
     },
+    /// The identified track left the active set and may be reacquired.
     TrackLost(u64),
 }

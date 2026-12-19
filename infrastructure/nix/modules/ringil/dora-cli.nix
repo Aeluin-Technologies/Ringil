@@ -5,28 +5,27 @@
   pkg-config,
   openssl,
   perl,
-  stdenv,
+  protobuf,
+  cmake,
 }:
 rustPlatform.buildRustPackage rec {
   pname = "dora-cli";
-  version = "0.5.0";
-
+  version = "1.2.0";
   src = fetchCrate {
     inherit pname version;
-    hash = "sha256-Jtz0JFNlZbqb6Nz9vrOg+TwFpXjb233ACLzmqDcD7MM=";
+    hash = "sha256-3O+x+TxfC4ysjSx0vKuvuQrSeqb7HBKk/zQSE74xbjU=";
   };
 
-  cargoHash = "sha256-sQERDG0msA5iFxCyS71/3zL0Q0SwU1hKK3QoFW/ThGc=";
-
-  nativeBuildInputs = [pkg-config perl];
+  # Keep evaluation independent of the build platform and prohibit lock drift.
+  cargoLock.lockFile = ./dora-cli.lock;
+  postPatch = ''
+    cmp Cargo.lock ${./dora-cli.lock}
+  '';
+  nativeBuildInputs = [pkg-config perl protobuf cmake];
   buildInputs = [openssl];
-
-  doCheck = false;
-
-  meta = with lib; {
-    description = "`dora` goal is to be a low latency, composable, and distributed data flow.";
+  meta = {
+    description = "Dora local dataflow runner";
     homepage = "https://dora-rs.ai";
-    license = licenses.asl20;
-    maintainers = [];
+    license = lib.licenses.asl20;
   };
 }

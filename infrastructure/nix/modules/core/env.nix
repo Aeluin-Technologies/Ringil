@@ -3,9 +3,8 @@
     type = lib.types.enum ["dev" "prod"];
     default = "prod";
     description = ''
-      Defines how drone operates.
-      * 'prod', locks down the system (no SSH, no logs, full encryption).
-      * 'dev', enables debugging access (SSH, persistent journald).
+      Production uses a bounded volatile journal and manual analytics startup.
+      Development and simulation enable local analytics at boot.
     '';
   };
 

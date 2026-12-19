@@ -10,6 +10,4 @@
     tpm2-tss
     tpm2-abrmd
   ];
-
-  users.users.ringil.extraGroups = ["tss"];
 }

@@ -1,0 +1,13 @@
+{
+  "id": "imu",
+  "outputs": ["continuity"],
+  "events": [
+    {"type":"Input","id":"sensor_combined_cdr","time_offset_secs":0.0,"data_type":"UInt8","data":[0,1,0,0,0,0,0,0,0,0,0,0,0,0,128,63,0,0,0,192,0,0,64,64,184,11,0,0,0,0,0,0,0,0,128,64,0,0,160,192,0,0,192,64,160,15,0,0,0,0,3,4],"metadata":{"ros_type_hash":{"String":"RIHS01_e8bb561edb3106315085519255a844e4420677c58bb5dece8f7e3005f9e91d4c"}}},
+    {"type":"Input","id":"sensor_combined_cdr","time_offset_secs":0.01,"data_type":"UInt8","data":[0,1,0,0,160,15,0,0,0,0,0,0,0,0,128,63,0,0,0,192,0,0,64,64,184,11,0,0,0,0,0,0,0,0,128,64,0,0,160,192,0,0,192,64,160,15,0,0,0,0,3,4],"metadata":{"open_telemetry_context":{"String":"traceparent:00-11111111111111111111111111111111-2222222222222222-01;tracestate:vendor=private;"},"ros_type_hash":{"String":"RIHS01_e8bb561edb3106315085519255a844e4420677c58bb5dece8f7e3005f9e91d4c"}}},
+    {"type":"Input","id":"sensor_combined_cdr","time_offset_secs":0.015,"data_type":"UInt8","data":[0,1,0,0,0,0,0,0,0,0,0,128,0,0,128,63,0,0,0,192,0,0,64,64,184,11,0,0,0,0,0,0,0,0,128,64,0,0,160,192,0,0,192,64,160,15,0,0,0,0,3,4],"metadata":{"ros_type_hash":{"String":"RIHS01_e8bb561edb3106315085519255a844e4420677c58bb5dece8f7e3005f9e91d4c"}}},
+    {"type":"Input","id":"sensor_combined_cdr","time_offset_secs":0.02,"data_type":"UInt8","data":[0,1,0,0,64,31,0,0,0,0,0,0,0,0,128,63,0,0,0,192,0,0,64,64,184,11,0,0,0,0,0,0,0,0,128,64,0,0,160,192,0,0,192,64,160,15,0,0,0,2,3,4],"metadata":{"ros_type_hash":{"String":"RIHS01_e8bb561edb3106315085519255a844e4420677c58bb5dece8f7e3005f9e91d4c"}}},
+    {"type":"Input","id":"sensor_combined_cdr","time_offset_secs":0.03,"data_type":"UInt8","data":[0,1,0,0,64,31,0,0,0,0,0,0,0,0,128,63,0,0,0,192,0,0,64,64,184,11,0,0,0,0,0,0,0,0,128,64,0,0,160,192,0,0,192,64,160,15,0,0,0,2,3,4],"metadata":{"ros_type_hash":{"String":"RIHS01_e8bb561edb3106315085519255a844e4420677c58bb5dece8f7e3005f9e91d4c"}}},
+    {"type":"Input","id":"sensor_combined_cdr","time_offset_secs":0.04,"data_type":"UInt8","data":[0,1,0,0,96,109,0,0,0,0,0,0,0,0,128,63,0,0,0,192,0,0,64,64,184,11,0,0,0,0,0,0,0,0,128,64,0,0,160,192,0,0,192,64,160,15,0,0,0,0,3,4],"metadata":{"open_telemetry_context":{"String":"traceparent:malformed;"},"ros_type_hash":{"String":"RIHS01_e8bb561edb3106315085519255a844e4420677c58bb5dece8f7e3005f9e91d4c"}}},
+    {"type":"Stop","time_offset_secs":0.05}
+  ]
+}

@@ -1,89 +1,46 @@
-{
-  config,
-  lib,
-  pkgs,
-  ...
-}: let
-  rosDistro = pkgs.rosPackages.lyrical;
-
-  ringilBringup = pkgs.callPackage ./ringil-bringup.nix {
-    buildRosPackage = rosDistro.buildRosPackage;
-    ament-python = rosDistro.ament-python;
-    launch = rosDistro.launch;
-    launch-ros = rosDistro.launch-ros;
+{pkgs, ...}: let
+  ros = pkgs.rosPackages.lyrical;
+  endpoint = "tcp/127.0.0.1:7447";
+  scouting = {
+    multicast.enabled = false;
+    gossip.enabled = false;
   };
-
-  zenohConfigFile = pkgs.writeText "zenoh_config.json" (builtins.toJSON {
-    transport = {
-      shared_memory = {
-        enabled = true;
-      };
-    };
+  session = pkgs.writeText "ringil-session.json5" (builtins.toJSON {
+    inherit scouting;
+    mode = "client";
+    connect.endpoints = [endpoint];
+    listen.endpoints = [];
   });
-
-  autonomyLaunchScript = pkgs.writeScriptBin "ringil-ros2-launch" ''
-    #!${pkgs.stdenv.shell}
-    source ${rosDistro.ros-workspace}/setup.bash
-    cleanup() {
-      kill $AGENT_PID || true
-    }
-    trap cleanup EXIT
-    MicroXRCEAgent serial --dev /dev/ttyTHS0 -b 921600 &
-    AGENT_PID=$!
-    sleep 1
-    exec ros2 launch ringil_bringup autonomy.launch.py
-  '';
+  router = pkgs.writeText "ringil-router.json5" (builtins.toJSON {
+    inherit scouting;
+    mode = "router";
+    listen.endpoints = [endpoint];
+    connect.endpoints = [];
+    plugins_loading.enabled = false;
+  });
 in {
   environment.variables = {
     ROS_DOMAIN_ID = "42";
     RMW_IMPLEMENTATION = "rmw_zenoh_cpp";
-    ZENOH_CONFIG_FILE = "${zenohConfigFile}";
-    ROS_DISABLE_LOANED_MESSAGES = "0";
+    ZENOH_SESSION_CONFIG_URI = "${session}";
   };
 
-  environment.systemPackages = with rosDistro; [
-    ros-core
-    rmw-zenoh-cpp
+  environment.systemPackages = [ros.ros-core ros.rmw-zenoh-cpp ros.std-msgs];
 
-    rosDistro.isaac-ros-visual-slam
-    rosDistro.isaac-ros-nvblox
-
-    rosDistro.aerostack2
-    rosDistro.as2-core
-    rosDistro.as2-motion-controller
-    rosDistro.as2-state-estimator
-    rosDistro.as2-platform-pixhawk
-
-    pkgs.micro-xrce-dds-agent
-
-    ringilBringup
-    autonomyLaunchScript
-  ];
-
-  systemd.services.ringil-ros2 = {
-    description = "Ringil ROS 2 Autonomy Stack";
-    wantedBy = ["multi-user.target"];
-    after = ["network.target"];
-
-    environment = {
-      ROS_DOMAIN_ID = "42";
-      RMW_IMPLEMENTATION = "rmw_zenoh_cpp";
-      ZENOH_CONFIG_FILE = "${zenohConfigFile}";
-      ROS_DISABLE_LOANED_MESSAGES = "0";
-      MALLOC_TRIM_THRESHOLD_ = "131072";
-    };
-
+  systemd.services.ringil-zenoh = {
+    description = "Loopback ROS 2 telemetry router";
     serviceConfig = {
-      ExecStart = "${autonomyLaunchScript}/bin/ringil-ros2-launch";
-      Restart = "always";
-      RestartSec = "1s";
-      User = "ringil";
-      Group = "ringil";
-
-      LimitRTPRIO = 99;
-      CPUSchedulingPolicy = "fifo";
-      CPUSchedulingPriority = 80;
-      OOMScoreAdjust = "-1000";
+      ExecStart = "${pkgs.zenoh}/bin/zenohd --config ${router}";
+      Restart = "on-failure";
+      DynamicUser = true;
+      NoNewPrivileges = true;
+      PrivateDevices = true;
+      ProtectSystem = "strict";
+      ProtectHome = true;
+      RestrictRealtime = true;
+      IPAddressDeny = "any";
+      IPAddressAllow = "localhost";
+      MemoryMax = "128M";
     };
   };
 }

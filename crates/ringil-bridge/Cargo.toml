@@ -2,15 +2,28 @@
 name = "ringil-bridge"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
-mimalloc = "0.1"
-anyhow = "1"
-tokio = { version = "1", features = ["full", "sync"] }
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-tracing = "0.1"
-ringil-perception = { path = "../ringil-perception" }
-config = { version = "0.15", features = ["toml", "yaml"] }
-serde = { version = "1", features = ["derive"] }
+serde.workspace = true
+anyhow.workspace = true
+dora-node-api.workspace = true
+dora-ros2-bridge = { version = "=1.2.0", default-features = false, features = ["rmw-zenoh", "ros2-kilted"] }
+tokio.workspace = true
+tracing.workspace = true
+opentelemetry.workspace = true
+galadril-telemetry.workspace = true
+ringil-core.workspace = true
+ringil-dora.workspace = true
+
+[dev-dependencies]
+tempfile = "3.27"
+galadril-ontology.workspace = true
+serde_json.workspace = true
+opentelemetry-proto = { version = "0.32", default-features = false, features = ["gen-tonic", "trace", "logs", "metrics"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+tonic = "0.14"

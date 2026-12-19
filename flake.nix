@@ -1,5 +1,5 @@
 {
-  description = "Autonomous swarm drone OS";
+  description = "Ringil embedded robotics and isolated telemetry simulation";
 
   nixConfig = {
     extra-substituters = [
@@ -23,6 +23,8 @@
     nixpkgs.follows = "nix-ros-overlay/nixpkgs";
     disko.url = "github:nix-community/disko";
     disko.inputs.nixpkgs.follows = "nixpkgs";
+    rust-overlay.url = "github:oxalica/rust-overlay";
+    rust-overlay.inputs.nixpkgs.follows = "nixpkgs";
   };
 
   outputs = {
@@ -35,6 +37,8 @@
   } @ inputs: let
     supportedSystems = ["aarch64-linux" "aarch64-darwin"];
     forAllSystems = nixpkgs.lib.genAttrs supportedSystems;
+    formatterFor = system: inputs.rust-overlay.lib.mkRustBin {} nixpkgs.legacyPackages.${system};
+    rustfmtFor = system: (formatterFor system).nightly."2026-08-21".rustfmt-preview;
 
     galadrilConfig = {
       endpoint = let
@@ -85,7 +89,6 @@
 
             {
               nixpkgs.config.allowUnfree = true;
-              nixpkgs.config.allowUnsupportedSystem = true;
               nixpkgs.overlays = [
                 inputs.nix-ros-overlay.overlays.default
                 inputs.jetpack-nixos.overlays.default
@@ -157,40 +160,91 @@
 
     formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.alejandra);
 
+    checks = forAllSystems (system: let
+      pkgs = nixpkgs.legacyPackages.${system};
+    in {
+      rust-policy =
+        pkgs.runCommand "ringil-rust-policy" {
+          nativeBuildInputs = [pkgs.cargo pkgs.rustc (rustfmtFor system) pkgs.python3];
+        } ''
+          cd ${self}
+          export CARGO_NET_OFFLINE=true
+          python3 -B -m unittest \
+            tools.test_architecture.RuntimeBoundary.test_workspace_has_one_release_identity_and_lint_policy \
+            tools.test_architecture.RuntimeBoundary.test_rust_policy_covers_public_contracts_and_runtime_hazards
+          cargo fmt --all -- --check
+          touch "$out"
+        '';
+    });
+
     apps =
       (forAllSystems (system: let
         pkgs = nixpkgs.legacyPackages.${system};
-        cargoScope =
-          if system == "aarch64-linux"
-          then "--workspace"
-          else "-p ringil-communication";
         nativeLibraries = with pkgs;
           [openssl]
-          ++ lib.optionals stdenv.isLinux [glib gst_all_1.gstreamer gst_all_1.gst-plugins-base ffmpeg udev v4l-utils];
+          ++ lib.optionals stdenv.hostPlatform.isLinux [glib gst_all_1.gstreamer gst_all_1.gst-plugins-base udev v4l-utils];
         test = pkgs.writeShellApplication {
           name = "ringil-test";
           runtimeInputs = with pkgs;
-            [cargo rustc rustfmt clippy pkg-config protobuf cmake alejandra nix bash ripgrep stdenv.cc]
-            ++ lib.optionals stdenv.isLinux [libclang util-linux]
+            [cargo rustc (rustfmtFor system) clippy pkg-config protobuf cmake ffmpeg-headless alejandra nix bash ripgrep stdenv.cc llvmPackages_23.llvm (python3.withPackages (ps: [ps.tree-sitter ps.tree-sitter-rust ps.onnx ps.numpy]))]
+            ++ lib.optionals stdenv.hostPlatform.isLinux [libclang util-linux]
             ++ nativeLibraries;
           text = ''
             export CARGO_TARGET_DIR="''${CARGO_TARGET_DIR:-$PWD/target}"
             export PKG_CONFIG_PATH="${pkgs.lib.makeSearchPathOutput "dev" "lib/pkgconfig" nativeLibraries}''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-            ${pkgs.lib.optionalString pkgs.stdenv.isLinux ''
+            ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
+              export MACOSX_DEPLOYMENT_TARGET="${pkgs.stdenv.hostPlatform.darwinMinVersion}"
+              export RUSTFLAGS="-Lnative=${pkgs.libiconv}/lib ''${RUSTFLAGS:-}"
+            ''}
+            ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
               export LIBCLANG_PATH="${pkgs.libclang.lib}/lib"
               export BINDGEN_EXTRA_CLANG_ARGS="-isystem ${pkgs.glibc.dev}/include''${BINDGEN_EXTRA_CLANG_ARGS:+ $BINDGEN_EXTRA_CLANG_ARGS}"
             ''}
             alejandra --check .
             nix-instantiate --eval --strict --expr 'import ./tests/tegra-boot.nix'
+            nix-instantiate --eval --strict --expr 'import ./tests/analytics.nix'
+            nix-instantiate --eval --strict --expr 'import ./tests/boot-monitor.nix'
+            nix-instantiate --eval --strict --expr 'import ./tests/flight-boundary.nix'
+            nix-instantiate --eval --strict --expr 'import ./tests/access.nix'
             bash ./tests/tegra-provisioning.sh
+            python3 -B -m unittest discover -s tests
+            python3 -B -m unittest discover -s tools
             cargo fmt --all -- --check
-            cargo clippy ${cargoScope} --all-targets --locked -- -D warnings
-            cargo test ${cargoScope} --locked
+            export ORT_DYLIB_PATH="${pkgs.onnxruntime}/lib/libonnxruntime${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}"
+            mkdir -p "$CARGO_TARGET_DIR"
+            MODEL_DIR=$(mktemp -d "$CARGO_TARGET_DIR/onnx.XXXXXXXX")
+            unset RINGIL_TEST_YOLO26S
+            export MODEL_DIR
+            generator="$PWD/tools/onnx_fixtures.py"
+            (cd "$MODEL_DIR" && python3 -B "$generator")
+            cargo clippy --workspace --all-targets --locked --features ringil-perception/onnx-tests -- -D warnings
+            cargo clippy --workspace --all-targets --locked --features ringil-perception/jetson -- -D warnings
+            cargo check --workspace --locked --features ringil-perception/jetson
+            RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+            cargo test --workspace --locked --features ringil-perception/onnx-tests
+            cargo test --workspace --locked --example sih
+            cargo build --workspace --locked --example sih --bin ringil-bridge
+            if [[ "''${1:-}" == --coverage ]]; then
+              bash tools/coverage.sh
+            elif [[ "''${1:-}" == --camera ]]; then
+              if [[ $# -ne 2 ]]; then
+                echo "usage: --camera VERIFIED_YOLO26S_FILE" >&2
+                exit 1
+              fi
+              MODEL_DIR=$(mktemp -d "$CARGO_TARGET_DIR/verified.XXXXXXXX")
+              trap 'rm -f -- "$MODEL_DIR/yolo26s.onnx"; rmdir -- "$MODEL_DIR"' EXIT
+              bash models/setup_models.sh "$2" "$MODEL_DIR"
+              RINGIL_TEST_YOLO26S=1 cargo test --workspace --locked --features ringil-perception/onnx-tests \
+                --test pipeline_tests --config profile.test.package.ringil-perception.opt-level=3 -- --nocapture
+            elif [[ "''${1:-}" == --trace-sih ]]; then
+              RINGIL_TRACE_SIH=1 cargo test --workspace --locked --test otlp -- --nocapture
+            fi
           '';
         };
       in {
         test = {
           type = "app";
+          meta.description = "Check Ringil deployment policies and Rust workspace";
           program = "${test}/bin/ringil-test";
         };
       }))
@@ -225,7 +279,6 @@
       pkgs = import nixpkgs {
         inherit system;
         config.allowUnfree = true;
-        config.allowUnsupportedSystem = true;
         overlays =
           if system == "aarch64-linux"
           then [nix-ros-overlay.overlays.default]
@@ -236,22 +289,22 @@
         name = "drone-dev";
 
         packages = with pkgs;
-          [cargo rustc rustfmt clippy pkg-config protobuf cmake alejandra]
-          ++ lib.optionals stdenv.isLinux [
+          [cargo rustc (rustfmtFor system) clippy pkg-config protobuf cmake ffmpeg-headless alejandra]
+          ++ lib.optionals stdenv.hostPlatform.isLinux [
             colcon
             rosPackages.lyrical.ros-core
             rosPackages.lyrical.rmw-zenoh-cpp
-            rosPackages.lyrical.behaviortree-cpp
           ];
 
         buildInputs = with pkgs;
           [openssl]
-          ++ lib.optionals stdenv.isLinux [glib udev v4l-utils gst_all_1.gstreamer gst_all_1.gst-plugins-base ffmpeg libclang];
+          ++ lib.optionals stdenv.hostPlatform.isLinux [glib udev v4l-utils gst_all_1.gstreamer gst_all_1.gst-plugins-base libclang];
 
         shellHook = ''
-          echo "🚀 Drone Dev Environment (${system})"
+          export ORT_DYLIB_PATH="${pkgs.onnxruntime}/lib/libonnxruntime${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}"
+          echo "Ringil development environment (${system})"
 
-          ${pkgs.lib.optionalString pkgs.stdenv.isLinux ''
+          ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
             export RMW_IMPLEMENTATION=rmw_zenoh_cpp
             export ROS_DOMAIN_ID=42
             echo "ROS 2 is active with RMW: $RMW_IMPLEMENTATION"

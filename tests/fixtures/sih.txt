@@ -1,0 +1,20 @@
+INFO  [px4] Startup script returned successfully
+PX4 version: Release 1.18.0 (17957119)
+INFO  [uxrce_dds_client] Running, disconnected
+INFO  [uxrce_dds_client] Using transport:     udp
+INFO  [uxrce_dds_client] Agent IP:            127.0.0.1
+INFO  [uxrce_dds_client] Agent port:          8888
+INFO  [uxrce_dds_client] timesync converged: false
+INFO  [commander] Disarmed
+INFO  [commander] in failsafe: no
+TOPIC: vehicle_status
+    timestamp: 60000 (0.088000 seconds ago)
+    arming_state: 1
+    failsafe: False
+TOPIC: sensor_combined
+    timestamp: 148000 (0.000000 seconds ago)
+    gyro_rad: [-0.00387, -0.00027, -0.00329]
+TOPIC: sensor_combined
+    timestamp: 904000 (0.000000 seconds ago)
+    gyro_rad: [0.01045, 0.00491, 0.01056]
+Exiting NOW.

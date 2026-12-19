@@ -1,75 +1,66 @@
-//! Detection logic for Buffalo.
+use super::types::Face;
 
-use ndarray::ArrayViewD;
-
-use crate::models::buffalo::types::Face;
-
-// Decodes network output distances into bounding box coordinates (x1, y1, x2,
-// y2).
-pub fn distance2bbox(
+pub fn decode(
     index: usize,
     stride: usize,
-    distance: &ArrayViewD<f32>,
-) -> (f32, f32, f32, f32) {
-    let m = 640 / stride;
-    let cx = ((index / 2) * stride) % 640;
-    let cy = (((index / 2) / m) * stride) % 640;
-
-    let stride_f = stride as f32;
-    let x1 = cx as f32 - distance[[index, 0]] * stride_f;
-    let y1 = cy as f32 - distance[[index, 1]] * stride_f;
-    let x2 = cx as f32 + distance[[index, 2]] * stride_f;
-    let y2 = cy as f32 + distance[[index, 3]] * stride_f;
-
-    (x1, y1, x2, y2)
-}
-
-// Decodes network output distances into 5 facial landmark coordinates.
-pub fn distance2kps(
-    index: usize,
-    stride: usize,
-    distance: &ArrayViewD<f32>,
-) -> [(f32, f32); 5] {
-    let m = 640 / stride;
-    let cx = ((index / 2) * stride) % 640;
-    let cy = (((index / 2) / m) * stride) % 640;
-
-    let stride_f = stride as f32;
-    let mut kps = [(0.0, 0.0); 5];
-
-    for i in 0..5 {
-        kps[i] = (
-            cx as f32 + distance[[index, i * 2]] * stride_f,
-            cy as f32 + distance[[index, i * 2 + 1]] * stride_f,
-        );
+    distances: &[f32],
+    points: &[f32],
+    score: f32,
+) -> eyre::Result<Face> {
+    let &[left, top, right, bottom] = distances else {
+        eyre::bail!("invalid bounding box")
+    };
+    eyre::ensure!(
+        matches!(stride, 8 | 16 | 32) &&
+            index < 2 * (640 / stride).pow(2) &&
+            (0.0..=1.0).contains(&score) &&
+            points.len() == 10 &&
+            points
+                .iter()
+                .chain(distances)
+                .all(|value| (value * stride as f32).is_finite()),
+        "invalid anchor"
+    );
+    let row = index / 2;
+    let cx = (row % (640 / stride) * stride) as f32;
+    let cy = (row / (640 / stride) * stride) as f32;
+    let scale = stride as f32;
+    let mut keypoints = [(0.0, 0.0); 5];
+    for (point, [x, y]) in keypoints.iter_mut().zip(points.as_chunks::<2>().0)
+    {
+        *point = (cx + x * scale, cy + y * scale);
     }
-
-    kps
+    Ok(Face {
+        score,
+        bbox: (
+            cx - left * scale,
+            cy - top * scale,
+            cx + right * scale,
+            cy + bottom * scale,
+        ),
+        keypoints,
+    })
 }
 
-// O(N^2) Non-Maximum Suppression using an in-place suppression mask.
-// Significantly faster than removing elements from a vector sequentially.
 pub fn nms(mut faces: Vec<Face>, iou_threshold: f32) -> Vec<Face> {
-    faces.sort_unstable_by(|a, b| b.score.partial_cmp(&a.score).unwrap());
+    faces.sort_unstable_by(|a, b| b.score.total_cmp(&a.score));
 
     let mut keep = Vec::with_capacity(faces.len());
     let mut suppressed = vec![false; faces.len()];
 
-    for i in 0..faces.len() {
-        if suppressed[i] {
+    for (i, f1) in faces.iter().enumerate() {
+        if suppressed.get(i) == Some(&true) {
             continue;
         }
-        let f1 = &faces[i];
         keep.push(*f1);
 
         let area1 =
             (f1.bbox.2 - f1.bbox.0 + 1.0) * (f1.bbox.3 - f1.bbox.1 + 1.0);
 
-        for j in (i + 1)..faces.len() {
-            if suppressed[j] {
+        for (f2, skipped) in faces.iter().zip(&mut suppressed).skip(i + 1) {
+            if *skipped {
                 continue;
             }
-            let f2 = &faces[j];
             let area2 =
                 (f2.bbox.2 - f2.bbox.0 + 1.0) * (f2.bbox.3 - f2.bbox.1 + 1.0);
 
@@ -85,10 +76,33 @@ pub fn nms(mut faces: Vec<Face>, iou_threshold: f32) -> Vec<Face> {
             let iou = inter / (area1 + area2 - inter);
 
             if iou > iou_threshold {
-                suppressed[j] = true;
+                *skipped = true;
             }
         }
     }
 
     keep
+}
+
+#[test]
+fn rejects_partial_tensor_rows() {
+    assert!(decode(0, 8, &[0.0; 3], &[0.0; 10], 0.9).is_err());
+    assert!(decode(0, 8, &[0.0; 4], &[0.0; 9], 0.9).is_err());
+    assert!(decode(0, 8, &[0.0; 4], &[f32::NAN; 10], 0.9).is_err());
+    assert!(decode(0, 8, &[0.0; 4], &[0.0; 10], 0.9).is_ok());
+}
+
+#[test]
+fn nms_keeps_distinct_faces_and_best_overlapping_score() -> eyre::Result<()> {
+    let candidate =
+        |index, score| decode(index, 8, &[1.0; 4], &[0.0; 10], score);
+    let kept = nms(
+        vec![candidate(0, 0.6)?, candidate(1, 0.9)?, candidate(8, 0.7)?],
+        0.4,
+    );
+    assert_eq!(kept.iter().map(|f| f.score).collect::<Vec<_>>(), [0.9, 0.7]);
+    assert!(candidate(12800, 0.9).is_err());
+    assert!(candidate(0, f32::NAN).is_err());
+    assert!(decode(0, 8, &[f32::MAX; 4], &[0.0; 10], 0.8).is_err());
+    Ok(())
 }

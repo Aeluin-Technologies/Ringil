@@ -2,45 +2,42 @@ use image::Rgba32FImage;
 use nalgebra::{
     ArrayStorage, Matrix1x2, Matrix2, Matrix2x1, Matrix3, Matrix3x1,
 };
+use num_traits::ToPrimitive;
 
-// Maps points from source to destination using the calculated transformation
-// matrix.
+/// Sample the source by inverse projection, preserving unmapped pixels.
 pub fn warp_into(
     input: &Rgba32FImage,
     matrix: Matrix3<f32>,
     output: &mut Rgba32FImage,
-) {
+) -> eyre::Result<()> {
     let inverse = matrix
         .try_inverse()
-        .expect("Transformation matrix must be invertible");
+        .ok_or_else(|| eyre::eyre!("singular transform"))?;
 
-    let (in_width, in_height) = (input.width() as i32, input.height() as i32);
-    let (out_width, out_height) = (output.width(), output.height());
-
-    for out_x in 0..out_width {
-        for out_y in 0..out_height {
-            let point = Matrix3x1::new(out_x as f32, out_y as f32, 1.0);
-            let in_pixel = inverse * point;
-
-            let in_x = in_pixel.x as i32;
-            let in_y = in_pixel.y as i32;
-
-            // Nearest-neighbor sampling. Out-of-bounds pixels remain default
-            // (transparent/black).
-            if in_x >= 0 && in_x < in_width && in_y >= 0 && in_y < in_height {
-                output[(out_x, out_y)] =
-                    *input.get_pixel(in_x as u32, in_y as u32);
-            }
+    for (x, y, pixel) in output.enumerate_pixels_mut() {
+        let point = inverse * Matrix3x1::new(x as f32, y as f32, 1.0);
+        if let Some(sx) = point.x.floor().to_u32() &&
+            let Some(sy) = point.y.floor().to_u32() &&
+            let Some(source) = input.get_pixel_checked(sx, sy)
+        {
+            *pixel = *source;
         }
     }
+    Ok(())
 }
 
-// Computes the optimal affine transformation (rotation, scaling, translation)
-// between two point sets.
+/// Fit a similarity transform from corresponding landmark pairs.
 pub fn umeyama<const R: usize>(
     src: &[(f32, f32); R],
     dst: &[(f32, f32); R],
-) -> Matrix3<f32> {
+) -> eyre::Result<Matrix3<f32>> {
+    eyre::ensure!(
+        R > 0 &&
+            src.iter()
+                .chain(dst)
+                .all(|(x, y)| x.is_finite() && y.is_finite()),
+        "invalid landmarks"
+    );
     let r_f32 = R as f32;
 
     let src_mean = (
@@ -61,7 +58,9 @@ pub fn umeyama<const R: usize>(
 
     // Covariance matrix
     let a = (dst_demean * src_demean.transpose()) / r_f32;
-    let svd = a.svd(true, true);
+    let svd = a
+        .try_svd(true, true, f32::EPSILON, 64)
+        .ok_or_else(|| eyre::eyre!("SVD failed"))?;
 
     let mut d = [1.0, 1.0];
     if a.determinant() < 0.0 {
@@ -69,11 +68,14 @@ pub fn umeyama<const R: usize>(
     }
 
     let mut t = Matrix2::identity();
-    let u = svd.u.unwrap();
-    let v_t = svd.v_t.unwrap();
+    let u = svd.u.ok_or_else(|| eyre::eyre!("missing basis"))?;
+    let v_t = svd.v_t.ok_or_else(|| eyre::eyre!("missing basis"))?;
 
-    let rank = a.rank(1e-5);
-    assert!(rank > 0, "Collinear points, cannot compute transformation.");
+    let rank = svd.rank(1e-5);
+    eyre::ensure!(
+        rank > 0,
+        "Collinear points, cannot compute transformation."
+    );
 
     // Handle degenerate cases for rotation matrix estimation
     if rank == 1 {
@@ -95,22 +97,41 @@ pub fn umeyama<const R: usize>(
     let var0 = src_demean.row(0).variance();
     let var1 = src_demean.row(1).variance();
     let scale =
-        (Matrix1x2::new(d[0], d[1]) * svd.singular_values)[0] / (var0 + var1);
+        (Matrix1x2::new(d[0], d[1]) * svd.singular_values).x / (var0 + var1);
 
     // Translation estimation
     let t_scale = t * scale;
     let t_mean = t_scale * Matrix2x1::new(src_mean.0, src_mean.1);
     let trans = Matrix2x1::new(dst_mean.0, dst_mean.1) - t_mean;
 
-    Matrix3::new(
+    Ok(Matrix3::new(
         t_scale.m11,
         t_scale.m12,
-        trans[0],
+        trans.x,
         t_scale.m21,
         t_scale.m22,
-        trans[1],
+        trans.y,
         0.0,
         0.0,
         1.0,
-    )
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_singular_and_nonfinite_landmarks() {
+        let points = [(1.0, 1.0); 5];
+        assert!(umeyama(&points, &points).is_err());
+        assert!(umeyama(&[(f32::NAN, 1.0); 5], &points).is_err());
+        assert!(
+            warp_into(
+                &Rgba32FImage::new(1, 1),
+                Matrix3::zeros(),
+                &mut Rgba32FImage::new(1, 1)
+            )
+            .is_err()
+        );
+    }
 }

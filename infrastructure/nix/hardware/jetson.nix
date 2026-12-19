@@ -1,7 +1,7 @@
 {
   lib,
   config,
-  inputs,
+  pkgs,
   ...
 }: let
   isProd = config.ringil.env.mode == "prod";
@@ -14,6 +14,7 @@
   keysetId = builtins.getEnv "RINGIL_JETSON_KEYSET_ID";
 in {
   hardware.nvidia-jetpack = {
+    majorVersion = "7";
     enable = true;
     som = "orin-nano"; # Other options include orin-agx, xavier-agx, xavier-nx, and xavier-nx-emmc.
     carrierBoard = "devkit";
@@ -48,22 +49,11 @@ in {
   hardware.graphics.enable = true;
 
   nixpkgs.config.allowUnfree = true;
-  nixpkgs.config.allowUnsupportedSystem = true;
 
-  nixpkgs.overlays = [
-    inputs.nix-ros-overlay.overlays.default
-  ];
-
-  environment.systemPackages = with config.nixpkgs.pkgs; [
-    nvidia-jetpack.cudaPackages.cudatoolkit
-    nvidia-jetpack.tensorrt
+  environment.systemPackages = with pkgs; [
     nvidia-jetpack.tegra-eeprom-tool
 
     pciutils
     usbutils
   ];
-
-  users.users.ringil = {
-    extraGroups = ["video" "render"];
-  };
 }
