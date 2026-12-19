@@ -13,15 +13,15 @@ serde = { version = "1", features = ["derive"] }
 tracing = "0.1"
 
 dora-node-api.workspace = true
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic"] }
-ultralytics-inference = { version = "=0.0.71", default-features = false }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic", "api-27"] }
 image = "0.25"
 fast_image_resize = "6.0"
 ndarray = "0.17"
 nalgebra = "0.35"
 
 [features]
-jetson = ["ultralytics-inference/tensorrt"]
+onnx-tests = []
+jetson = ["ort/tensorrt"]
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 ffmpeg-next = "9"
