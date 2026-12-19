@@ -1,9 +1,9 @@
-ontology ringil.imu version "1.0.0" {
+ontology ringil.imu version "1.1.0" {
     entity ImuInterval {
         field boot_time_us: u64;
-        field elapsed_us: i32;
+        field elapsed_us: u64;
         field interrupted: bool;
     }
-    invariant TimeAdvances on ImuInterval { elapsed_us > 0 }
+    invariant TimeAdvances on ImuInterval { elapsed_us > 0 && elapsed_us < boot_time_us }
     derive Gap on ImuInterval.interrupted: bool = elapsed_us >= 20000;
 }
