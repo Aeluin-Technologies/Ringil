@@ -78,15 +78,40 @@ def local_telemetry(port):
     return dict(OTEL_EXPORTER_OTLP_ENDPOINT=f"http://127.0.0.1:{port}", RUST_LOG="info")
 
 
+def artifact(name):
+    """Keep downloads private and separate from per-run writable staging."""
+    if not name or Path(name).name != name or name in (".", ".."):
+        raise ValueError("Invalid cache entry")
+    target = Path("target")
+    cache = target / "ros-cache"
+    if target.is_symlink() or cache.is_symlink():
+        raise ValueError("Linked cache directory")
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = cache.stat()
+    if info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("Expected a private cache owned by the current user")
+    path = cache / name
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError("Expected regular cache entry")
+    return path
+
+
+def bridge_command(combined):
+    command = ["target/debug/ringil-bridge"]
+    if combined:
+        command.append("--combined")
+    return command
+
+
 def packages(directory):
     archive = directory / "ros.tar"
-    with tarfile.open(archive, "w") as tar:
+    with tarfile.open(archive, "x") as tar:
         for name, digest in PACKAGES.items():
-            dest = directory / name
+            dest = artifact(name)
             if not dest.exists():
                 url = BASE + name.split("_")[0] + "/ros-lyrical-" + name
-                with urllib.request.urlopen(url, timeout=30) as response:
-                    dest.write_bytes(response.read(16 << 20))
+                with urllib.request.urlopen(url, timeout=30) as response, dest.open("xb") as file:
+                    file.write(response.read(16 << 20))
             if hashlib.sha256(dest.read_bytes()).hexdigest() != digest:
                 raise ValueError(f"Unverified ROS package {name}")
             tar.add(dest, arcname=name)
@@ -141,7 +166,7 @@ def verify_combined(outputs):
     logging.info("Combined IMU replay produced First, Continuous, Gap")
 
 
-def replay(container, directory, binary, *, combined):
+def replay(container, directory, *, combined):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
@@ -161,8 +186,7 @@ def replay(container, directory, binary, *, combined):
                    DORA_TEST_WITH_INPUTS=str(ticks), DORA_TEST_WRITE_OUTPUTS_TO=str(output))
         collector = os.environ.get("RINGIL_LYRICAL_OTLP_PORT")
         env.update(local_telemetry(int(collector) if collector is not None else None))
-        command = [binary, "--combined"] if combined else [binary]
-        bridge = subprocess.Popen(command, env=env)
+        bridge = subprocess.Popen(bridge_command(combined), env=env)
         try:
             channel, _ = listener.accept()
             with channel, subprocess.Popen(
@@ -191,7 +215,5 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
-        cache = Path(os.environ.get("RINGIL_ROS_CACHE", work))
-        with isolated_ros(packages(cache)) as ros:
-            replay(ros, root, os.environ.get("RINGIL_BRIDGE", "target/debug/ringil-bridge"),
-                   combined=args.combined)
+        with isolated_ros(packages(root)) as ros:
+            replay(ros, root, combined=args.combined)

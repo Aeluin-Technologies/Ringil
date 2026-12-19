@@ -9,12 +9,13 @@ See the [phase report](phase-one.md) for the current boundaries and open work.
 
 Run the standard Nix tests in the [quick start](../README.md) first. Use
 Docker with ARM64 Linux images. The native experiment additionally requires
-the GitHub CLI with read access to public Actions artifacts. Use a fresh,
-private cache directory. Each script verifies its inputs, and the ROS
-scripts share a staging archive so run them sequentially.
+the GitHub CLI with read access to public Actions artifacts. Run the scripts
+sequentially from the repository root with the default Cargo target directory.
+The first run creates a private `target/ros-cache` for verified downloads.
+Staging archives live in per-run temporary directories. Remove a partial
+download before retrying. The scripts reject linked or shared cache directories.
 
 ```sh
-export RINGIL_ROS_CACHE="$(mktemp -d)"
 python3 -B tests/sitl.py
 python3 -B tests/lyrical.py
 python3 -B tests/lyrical.py --combined
@@ -28,7 +29,7 @@ python3 -B tests/px4_native.py --router-restart
 
 [live.py](../tests/live.py) verifies the archive and executable for
 [Dora CLI 1.2.0](https://github.com/dora-rs/dora/releases/tag/v1.2.0)
-on ARM64 Darwin or Linux. It accepts a matching local `DORA_BIN` or obtains
+on ARM64 Darwin or Linux. It accepts a verified `target/ros-cache/dora` or obtains
 the pinned archive with `gh`. Two Unix sockets in a private directory carry
 52-byte SensorCombined messages to the source and receive results from the observer. The
 [simulation adapter](../crates/ringil-bridge/examples/sih.rs) has no Docker,

@@ -226,13 +226,18 @@ fn verify_imu(evidence: &Evidence) -> Result<()> {
 }
 
 async fn check_thermal(combined: bool) -> Result<()> {
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    anyhow::ensure!(
+        workspace.join("target/debug/ringil-bridge").canonicalize()?
+            == Path::new(env!("CARGO_BIN_EXE_ringil-bridge")).canonicalize()?,
+        "Lyrical simulation requires the workspace debug binary"
+    );
     let report = collect(move |port| {
         let mut command = Command::new("python3");
         command
-            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+            .current_dir(workspace)
             .args(["-B", "tests/lyrical.py"])
-            .env("RINGIL_LYRICAL_OTLP_PORT", port.to_string())
-            .env("RINGIL_BRIDGE", env!("CARGO_BIN_EXE_ringil-bridge"));
+            .env("RINGIL_LYRICAL_OTLP_PORT", port.to_string());
         if combined {
             command.arg("--combined");
         }

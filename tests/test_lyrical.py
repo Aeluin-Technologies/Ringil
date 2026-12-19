@@ -5,6 +5,43 @@ from lyrical import verify
 
 
 class Lyrical(unittest.TestCase):
+    def test_simulation_artifacts_are_private_and_reject_links_and_traversal(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from lyrical import artifact
+        with tempfile.TemporaryDirectory() as work, patch.dict(
+            os.environ, {"RINGIL_ROS_CACHE": "/untrusted"}
+        ):
+            previous = Path.cwd()
+            try:
+                os.chdir(work)
+                entry = artifact("px4.zip")
+                self.assertEqual(entry.resolve(), Path.cwd() / "target/ros-cache/px4.zip")
+                self.assertEqual(entry.parent.stat().st_mode & 0o077, 0)
+                entry.symlink_to(Path(work) / "outside")
+                for invalid in ("px4.zip", "", ".", "..", "../outside", "/tmp/file"):
+                    with self.subTest(name=invalid), self.assertRaises(ValueError):
+                        artifact(invalid)
+                entry.unlink()
+                entry.parent.chmod(0o755)
+                with self.assertRaises(ValueError):
+                    artifact("file")
+                entry.parent.rmdir()
+                entry.parent.symlink_to(Path(work))
+                with self.assertRaises(ValueError):
+                    artifact("file")
+            finally:
+                os.chdir(previous)
+
+    def test_only_the_workspace_bridge_can_run(self):
+        from unittest.mock import patch
+        from lyrical import bridge_command
+        with patch.dict("os.environ", {"RINGIL_BRIDGE": "/untrusted"}):
+            self.assertEqual(bridge_command(False), ["target/debug/ringil-bridge"])
+            self.assertEqual(bridge_command(True), ["target/debug/ringil-bridge", "--combined"])
+
     def test_requires_ordered_transitions_across_restart(self):
         def sample(state):
             return dict(id="thermal_state", data=[state])

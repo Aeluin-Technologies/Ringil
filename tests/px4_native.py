@@ -5,7 +5,6 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import logging
-import os
 import re
 from pathlib import Path
 import subprocess
@@ -15,7 +14,7 @@ import urllib.request
 import zipfile
 
 from px4_observer import SIZE, inspect_cdr
-from lyrical import IMAGE, SETUP, packages
+from lyrical import IMAGE, SETUP, artifact, packages
 
 REV = "48837227a15fb0e115cdaf6c1315f61d68d02f34"
 MSG_REV = "e0aa3ab6a4415c6208d700256f9dd839982bd7a7"
@@ -87,51 +86,52 @@ def check(path, digest):
         raise ValueError(f"Digest mismatch for {path.name}")
 
 
-def firmware(cache):
-    package = cache / "px4.deb"
+def firmware():
+    package = artifact("px4.deb")
     if not package.exists():
-        archive = cache / "px4.zip"
+        archive = artifact("px4.zip")
         if not archive.exists():
-            with archive.open("wb") as stream:
+            with archive.open("xb") as stream:
                 subprocess.run(["gh", "api", ARTIFACT], stdout=stream, check=True, timeout=90)
         check(archive, ZIP_SHA)
-        with zipfile.ZipFile(archive) as source:
-            package.write_bytes(source.read("px4_1.18.0~beta1-noble_arm64.deb"))
+        with zipfile.ZipFile(archive) as source, package.open("xb") as output:
+            output.write(source.read("px4_1.18.0~beta1-noble_arm64.deb"))
     check(package, DEB_SHA)
     return package
 
 
-def libraries(cache):
+def libraries(work):
     pinned = Path(__file__).with_name("ubuntu-arm64.sha256").read_text().splitlines()
-    archive = cache / "ubuntu.tar"
+    archive = artifact("ubuntu.tar")
     if not archive.exists():
-        with archive.open("wb") as stream:
+        with archive.open("xb") as stream:
             subprocess.run(["docker", "run", "--rm", "--platform", "linux/arm64",
                             "--security-opt", "no-new-privileges", "--entrypoint",
                             "bash", IMAGE, "-ec", DOWNLOAD], check=True, stdout=stream, timeout=240)
     with tarfile.open(archive) as source:
         for record in pinned:
             digest, name = record.split()
-            dest = cache / name
-            with source.extractfile(name) as stream:
-                dest.write_bytes(stream.read())
+            if Path(name).name != name or not name.endswith(".deb"):
+                raise ValueError("Invalid package name")
+            dest = work / name
+            with source.extractfile(name) as stream, dest.open("xb") as output:
+                output.write(stream.read())
             check(dest, digest)
             yield dest
 
 
-def bundle(cache):
-    archive = packages(cache)
+def bundle(work):
+    archive = packages(work)
     with tarfile.open(archive, "a") as tar:
-        tar.add(firmware(cache), arcname="px4.deb")
-        for library in libraries(cache):
+        tar.add(firmware(), arcname="px4.deb")
+        for library in libraries(work):
             tar.add(library, arcname=library.name)
         for name, digest in MESSAGES.items():
-            dest = cache / "px4_msgs" / name
-            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest = artifact("px4_msgs-" + Path(name).name)
             if not dest.exists():
                 url = f"https://raw.githubusercontent.com/PX4/px4_msgs/{MSG_REV}/{name}"
-                with urllib.request.urlopen(url, timeout=30) as data:
-                    dest.write_bytes(data.read())
+                with urllib.request.urlopen(url, timeout=30) as data, dest.open("xb") as file:
+                    file.write(data.read())
             check(dest, digest)
             tar.add(dest, arcname=f"px4_msgs/{name}")
         tar.add(Path(__file__).with_name("px4_observer.py"), arcname="px4_observer.py")
@@ -232,7 +232,7 @@ def replay(samples, work):
     ticks = work / "imu.json"
     output = work / "result.jsonl"
     ticks.write_text(json.dumps(dora_input(samples)))
-    subprocess.run([os.environ.get("RINGIL_BRIDGE", "target/debug/ringil-bridge"), "--imu"],
+    subprocess.run(["target/debug/ringil-bridge", "--imu"],
                    env=dict(DORA_TEST_WITH_INPUTS=str(ticks), DORA_TEST_WRITE_OUTPUTS_TO=str(output)),
                    check=True, timeout=30)
     rows = [json.loads(line) for line in output.read_text().splitlines()]
@@ -259,5 +259,4 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
-        cache = Path(os.environ.get("RINGIL_ROS_CACHE", directory))
-        replay(capture(bundle(cache), args.router_restart, strict_wire=args.strict_wire), root)
+        replay(capture(bundle(root), args.router_restart, strict_wire=args.strict_wire), root)

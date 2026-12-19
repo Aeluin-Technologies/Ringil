@@ -65,7 +65,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          export RINGIL_ROS_CACHE="$(mktemp -d)"
           python3 -B tests/live.py
           nix run .#test --accept-flake-config -- --trace-sih
           python3 -B tests/px4_native.py

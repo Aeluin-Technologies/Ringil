@@ -14,7 +14,7 @@ import tarfile
 import tempfile
 import time
 
-from lyrical import local_telemetry
+from lyrical import artifact, local_telemetry
 from px4_observer import BODY, HEADER, inspect_cdr
 from px4_native import bundle, capture, verify
 
@@ -45,16 +45,17 @@ def checked_cli(binary):
     return str(binary)
 
 
-def install(work, cache):
+def install(work):
     """Verify the exact executable in the private run directory before launch."""
     if platform.machine() not in ("arm64", "aarch64"):
         raise RuntimeError("This SIH run targets ARM64")
     binary = work / "dora"
-    if "DORA_BIN" in os.environ:
-        shutil.copyfile(os.environ["DORA_BIN"], binary)
+    local = artifact("dora")
+    if local.exists():
+        shutil.copyfile(local, binary)
     else:
         asset, triplet, digest, _ = CLI[platform.system()]
-        archive = cache / f"dora-cli-{triplet}.tar.gz"
+        archive = artifact(f"dora-cli-{triplet}.tar.gz")
         if not archive.exists():
             with archive.open("xb") as file:
                 subprocess.run(["gh", "api", "-H", "Accept: application/octet-stream",
@@ -140,7 +141,7 @@ def environment(work, port=None):
 
 @contextmanager
 def flow(work, binary):
-    target = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve() / "debug"
+    target = Path("target/debug").resolve(strict=True)
     config = work / "sih.yml"
     config.write_text(descriptor(target))
     port = os.environ.get("RINGIL_SIH_OTLP_PORT")
@@ -197,8 +198,7 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     with tempfile.TemporaryDirectory(dir="/tmp") as directory:
         root = Path(directory)
-        cache = Path(os.environ.get("RINGIL_ROS_CACHE", directory))
-        executable = install(root, cache)
-        archive = bundle(cache)
+        executable = install(root)
+        archive = bundle(root)
         result = measure(root, executable, lambda send: capture(archive, False, send))
         verify([[row["state"]] for row in result])
