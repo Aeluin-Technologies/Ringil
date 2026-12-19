@@ -2,10 +2,11 @@ use std::fmt::Write;
 use std::num::NonZeroUsize;
 
 use crate::{
-    Event, Reading,
-    gol::{Rules, SOURCE},
+    Continuity, Event, ImuStamp, Reading,
+    gol::{IMU_SOURCE, Rules, SOURCE, gap_limit},
 };
 use anyhow::{Result, ensure};
+use sha2::{Digest, Sha256};
 use vision_orchestration::{
     model::{Affinity, Requirements, ResourceVector, WorkerId},
     supervisor::Supervisor,
@@ -13,11 +14,81 @@ use vision_orchestration::{
 
 /// Each instance owns one sensor stream and its own replay watermark.
 pub struct Pipeline {
+    stream: Stream,
+    rules: Rules,
+}
+
+pub struct ImuPipeline {
+    stream: Stream,
+    gap_us: u64,
+}
+
+struct Stream {
     supervisor: Supervisor,
     worker: WorkerId,
-    rules: Rules,
     watermark: u64,
     source_hash: String,
+}
+
+impl Stream {
+    fn admit(
+        capacity: ResourceVector,
+        kind: &'static str,
+        digest: [u8; 32],
+    ) -> Result<Self> {
+        let mut supervisor =
+            Supervisor::new(capacity, capacity, NonZeroUsize::MIN);
+        let mut source_hash = String::with_capacity(64);
+        for byte in digest {
+            write!(source_hash, "{byte:02x}")?;
+        }
+        let binding = format!("{kind}-{source_hash}");
+        let affinity = Affinity::new(
+            "local".try_into()?,
+            binding.try_into()?,
+            "cpu".try_into()?,
+            kind.try_into()?,
+        );
+        let worker = supervisor
+            .reserve(affinity, Requirements::try_from(Pipeline::BUDGET)?)?;
+        supervisor.mark_ready(worker)?;
+        tracing::info!(kind, "admitted local analysis");
+        Ok(Self {
+            supervisor,
+            worker,
+            source_hash,
+            watermark: 0,
+        })
+    }
+
+    fn evaluate<T>(
+        &mut self,
+        time: u64,
+        apply: impl FnOnce(Option<u64>) -> T,
+    ) -> Result<T> {
+        ensure!(time > self.watermark, "stale or duplicate reading");
+        let ticket = self.supervisor.begin(self.worker)?;
+        let result =
+            apply((self.watermark != 0).then_some(time - self.watermark));
+        ensure!(self.supervisor.finish(ticket)?, "result fenced");
+        self.watermark = time;
+        Ok(result)
+    }
+}
+
+impl ImuPipeline {
+    pub fn source_hash(&self) -> &str {
+        &self.stream.source_hash
+    }
+
+    pub fn observe(&mut self, stamp: ImuStamp) -> Result<Continuity> {
+        self.stream
+            .evaluate(stamp.boot_us(), |elapsed| match elapsed {
+                None => Continuity::First,
+                Some(dt) if dt >= self.gap_us => Continuity::Gap,
+                Some(_) => Continuity::Continuous,
+            })
+    }
 }
 
 impl Pipeline {
@@ -25,46 +96,30 @@ impl Pipeline {
         ResourceVector::new(250, 64 << 20, 0, 0);
 
     pub fn start(capacity: ResourceVector) -> Result<Self> {
-        let mut supervisor =
-            Supervisor::new(capacity, capacity, NonZeroUsize::MIN);
         let rules = Rules::compile(SOURCE)?;
-        let mut source_hash = String::with_capacity(64);
-        for byte in rules.digest {
-            write!(source_hash, "{byte:02x}")?;
-        }
-        let binding = format!("thermal-{source_hash}");
-        let affinity = Affinity::new(
-            "local".try_into()?,
-            binding.try_into()?,
-            "cpu".try_into()?,
-            "thermal".try_into()?,
-        );
-        let worker = supervisor
-            .reserve(affinity, Requirements::try_from(Self::BUDGET)?)?;
-        supervisor.mark_ready(worker)?;
-        tracing::info!("admitted thermal analysis");
         Ok(Self {
-            supervisor,
-            worker,
+            stream: Stream::admit(capacity, "thermal", rules.digest)?,
             rules,
-            source_hash,
-            watermark: 0,
+        })
+    }
+
+    pub fn start_imu(capacity: ResourceVector) -> Result<ImuPipeline> {
+        let gap_us = gap_limit(IMU_SOURCE)?;
+        let digest = Sha256::digest(IMU_SOURCE.as_bytes()).into();
+        Ok(ImuPipeline {
+            stream: Stream::admit(capacity, "imu", digest)?,
+            gap_us,
         })
     }
 
     pub fn source_hash(&self) -> &str {
-        &self.source_hash
+        &self.stream.source_hash
     }
 
     pub fn process(&mut self, reading: Reading) -> Result<Event> {
-        ensure!(
-            reading.timestamp_ns() > self.watermark,
-            "stale or duplicate reading"
-        );
-        let ticket = self.supervisor.begin(self.worker)?;
-        let state = self.rules.classify(reading);
-        ensure!(self.supervisor.finish(ticket)?, "result fenced");
-        self.watermark = reading.timestamp_ns();
+        let state = self.stream.evaluate(reading.timestamp_ns(), |_| {
+            self.rules.classify(reading)
+        })?;
         Ok(Event {
             reading,
             state,

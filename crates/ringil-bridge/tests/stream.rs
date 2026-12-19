@@ -62,3 +62,19 @@ fn classification_is_monotone_across_the_sensor_domain() -> anyhow::Result<()>
     assert_eq!(previous, 2);
     Ok(())
 }
+
+#[test]
+fn imu_clock_is_monotone_and_separate_from_wall_time() -> anyhow::Result<()> {
+    use ringil_bridge::{Continuity, ImuStamp};
+    let mut pipeline = Pipeline::start_imu(Pipeline::BUDGET)?;
+    assert!(ImuStamp::new(0).is_err());
+    assert_eq!(pipeline.observe(ImuStamp::new(4_000)?)?, Continuity::First);
+    assert_eq!(
+        pipeline.observe(ImuStamp::new(23_999)?)?,
+        Continuity::Continuous
+    );
+    assert!(pipeline.observe(ImuStamp::new(23_999)?).is_err());
+    assert!(pipeline.observe(ImuStamp::new(1)?).is_err());
+    assert_eq!(pipeline.observe(ImuStamp::new(43_999)?)?, Continuity::Gap);
+    Ok(())
+}

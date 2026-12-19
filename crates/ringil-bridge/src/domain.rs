@@ -42,3 +42,27 @@ pub struct Event {
     pub state: State,
     pub source_sha256: [u8; 32],
 }
+
+/// Microseconds in one boot epoch. Never compare this value with a UTC clock.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ImuStamp(NonZeroU64);
+
+impl ImuStamp {
+    pub fn new(boot_us: u64) -> anyhow::Result<Self> {
+        Ok(Self(
+            NonZeroU64::new(boot_us)
+                .ok_or_else(|| anyhow::anyhow!("unset boot clock"))?,
+        ))
+    }
+
+    pub const fn boot_us(self) -> u64 {
+        self.0.get()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Continuity {
+    First,
+    Continuous,
+    Gap,
+}

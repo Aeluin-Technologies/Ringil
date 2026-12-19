@@ -21,24 +21,24 @@ impl Rules {
     /// Specialize the two checked predicates once. Reject unsupported changes
     /// instead of interpreting arbitrary actions in the sensor loop.
     pub fn compile(source: &str) -> Result<Self> {
-        let tree = parse_source("telemetry.gol", source)?;
-        let registry = ExternalTypeRegistry::default();
-        let project = analyze_project(&[tree], &Environment::new(&registry))?;
-        ensure!(
-            project.validation() == ValidationState::Local
-                && project.effects().is_empty(),
-            "nonlocal GOL contract"
-        );
+        let project = checked("telemetry.gol", source)?;
         let module = ModuleVersion::new(
             "ringil.telemetry".parse()?,
             Version::new(1, 0, 0),
         );
         let owner = module.reference("Observation".parse()?);
-        let lower =
-            threshold(&project, &owner, "BelowRange", "cold", BinaryOp::Less)?;
+        let lower = threshold(
+            &project,
+            &owner,
+            "millicelsius",
+            "BelowRange",
+            "cold",
+            BinaryOp::Less,
+        )?;
         let upper = threshold(
             &project,
             &owner,
+            "millicelsius",
             "AboveRange",
             "hot",
             BinaryOp::GreaterEqual,
@@ -62,9 +62,41 @@ impl Rules {
     }
 }
 
+pub const IMU_SOURCE: &str = include_str!("../ontology/imu.gol");
+
+pub fn gap_limit(source: &str) -> Result<u64> {
+    let project = checked("imu.gol", source)?;
+    let module =
+        ModuleVersion::new("ringil.imu".parse()?, Version::new(1, 0, 0));
+    let owner = module.reference("ImuInterval".parse()?);
+    let limit = threshold(
+        &project,
+        &owner,
+        "elapsed_us",
+        "Gap",
+        "interrupted",
+        BinaryOp::GreaterEqual,
+    )?;
+    ensure!(limit > 0, "nonpositive sample gap");
+    Ok(limit.try_into()?)
+}
+
+fn checked(filename: &str, source: &str) -> Result<Project> {
+    let tree = parse_source(filename, source)?;
+    let registry = ExternalTypeRegistry::default();
+    let project = analyze_project(&[tree], &Environment::new(&registry))?;
+    ensure!(
+        project.validation() == ValidationState::Local
+            && project.effects().is_empty(),
+        "nonlocal GOL contract"
+    );
+    Ok(project)
+}
+
 fn threshold(
     project: &Project,
     owner: &SymbolRef,
+    input: &str,
     name: &str,
     output: &str,
     op: BinaryOp,
@@ -99,7 +131,7 @@ fn threshold(
         bail!("expected local field")
     };
     ensure!(
-        matches!(path.as_slice(), [f] if &f.owner == owner && f.name.as_str() == "millicelsius"),
+        matches!(path.as_slice(), [f] if &f.owner == owner && f.name.as_str() == input),
         "unbound input"
     );
     match limit.value {
@@ -114,6 +146,16 @@ fn threshold(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sample_gap_is_a_checked_ontology_predicate() -> Result<()> {
+        assert_eq!(gap_limit(&IMU_SOURCE.replace("20000", "15000"))?, 15000);
+        assert!(gap_limit(&IMU_SOURCE.replace("20000", "0")).is_err());
+        assert!(
+            gap_limit(&IMU_SOURCE.replace(">= 20000", "< 20000")).is_err()
+        );
+        Ok(())
+    }
 
     #[test]
     fn thresholds_come_from_checked_gol() -> Result<()> {

@@ -4,8 +4,8 @@ mod application;
 mod domain;
 mod gol;
 
-pub use application::Pipeline;
-pub use domain::{Event, Reading, State};
+pub use application::{ImuPipeline, Pipeline};
+pub use domain::{Continuity, Event, ImuStamp, Reading, State};
 
 pub mod dora;
 pub mod ros;

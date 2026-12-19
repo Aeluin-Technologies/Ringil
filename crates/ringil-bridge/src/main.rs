@@ -7,14 +7,16 @@ use galadril_telemetry::{ConfigureTelemetry, TelemetryConfig};
 use ringil_bridge::{dora, ros::TemperatureTopic};
 
 fn main() -> Result<()> {
-    if let Some(arg) = std::env::args().nth(1) {
-        anyhow::ensure!(
-            arg == "--simulate" && std::env::args().len() == 2,
-            "expected --simulate"
-        );
-        println!("{:?}", ringil_bridge::simulation::measure(300_000)?);
-        return Ok(());
-    }
+    let mut args = std::env::args().skip(1);
+    let imu = match (args.next().as_deref(), args.next()) {
+        (None, None) => false,
+        (Some("--imu"), None) => true,
+        (Some("--simulate"), None) => {
+            println!("{:?}", ringil_bridge::simulation::measure(300_000)?);
+            return Ok(());
+        },
+        _ => anyhow::bail!("expected --simulate or --imu"),
+    };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -36,7 +38,7 @@ fn main() -> Result<()> {
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         None
     };
-    let result = run(&runtime);
+    let result = if imu { dora::run_imu() } else { run(&runtime) };
     if let Some(telemetry) = telemetry {
         telemetry.shutdown()?;
     }
