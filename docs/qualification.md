@@ -419,6 +419,31 @@ maps Galadril guidance to these boundaries.
   Review priorities include the binary embedding codec and input error
   handling.
 
+### Dependency review
+
+The [ARM64 Linux workflow](https://github.com/Aeluin-Technologies/Ringil/actions/runs/50516484697)
+evaluated all four system derivation paths at `e815d12`. Evaluation does
+not build, boot or exercise the services.
+
+The GitHub alert comparison against the default branch covered four
+dependencies in the workspace lock. The phase one lock has no `rsa`
+package and resolves `rustls` 0.23.49 and `opentelemetry_sdk` 0.32.1.
+Both [Cargo.lock](../Cargo.lock) and the [Dora CLI lock](../infrastructure/nix/modules/ringil/dora-cli.lock)
+still resolve `lz4_flex` 0.10.0 via `zenoh-transport` 1.10.2. The latter
+requires the 0.10 series. The [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2026-0041)
+lists corrected releases starting with 0.11.6 and 0.12.1.
+
+```sh
+cargo tree --workspace --locked --edges normal --invert lz4_flex
+cargo tree --workspace --locked --edges normal,features --invert zenoh-transport
+```
+
+The Darwin workspace graph did not enable `transport_compression`.
+This observation does not cover the separately built Dora CLI, ROS binaries
+or deployment closures. No advisory was suppressed. Recheck both locks,
+binary feature selections and transport interoperability after the upstream
+dependency changes. The comparison covers the reported alerts only.
+
 ### Local latency
 
 Three binary invocations with `/usr/bin/time -l target/debug/ringil-bridge --simulate`
