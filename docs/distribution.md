@@ -29,7 +29,9 @@ score, event and OpenTelemetry correlation. Expected output is
 
 The synthetic CPU graph multiplies one integer by two. The [GOL contract](../tests/fixtures/gol/scalar.gol)
 requires a nonnegative observation and derives an event for scores of at least
-40. The test enables inference in the [base plan](../tests/fixtures/scalar.json)
+40. The two scalar tests embed [synthetic graphs](../tests/fixtures/onnx)
+independently of `MODEL_DIR`. The quality suite regenerates both graphs and
+compares their bytes. The replay enables inference in the [base plan](../tests/fixtures/scalar.json)
 before signing. These are integration oracles with no accuracy claim.
 
 | Published bytes | SHA-256 in the Nix replay |
@@ -95,7 +97,9 @@ fences subsequent writes. Restore service by reopening and verifying storage.
 
 The checkpoint contains the active and previous signed assignment references,
 maximum content revision, observed Unix time, one source watermark and a
-32-report FIFO. Every assignment needs a strictly higher sequence. Renewal
+32-report FIFO. Recovery bounds the JSON stream to 1,100,000 bytes, rejects
+trailing data and limits each queued report to 1–8192 bytes during decoding.
+Every assignment needs a strictly higher sequence. Renewal
 keeps the identical workload. Ordinary replacement must exceed the highest
 revision ever installed. An explicit fresh restore may name only the exact
 previous workload and consumes that predecessor. It never lowers either fence.
@@ -126,15 +130,15 @@ Saturation or an expired head stops progress without discarding evidence.
 
 ## Local qualification
 
-The ARM64 Darwin Nix run exercises 12 distribution cases and six standalone
+The ARM64 Darwin Nix run exercises 13 distribution cases and six standalone
 program tests. The workspace also replays the original two-stream admission
 test and all 577 video frames. The Clippy gates cover the ONNX test and
 Jetson feature sets separately. Rustdoc runs with warnings denied.
 
-The LLVM report covers 3,879 of 4,023 executable lines in
-`crates/*/src/**/*.rs` (96.42%, including inline tests). The deployment
-module covers 343 of 343 lines and the bridge distribution adapter covers
-122 of 124. All 244 functions have mappings. The 17 scores in the 10–30
+The LLVM report covers 3,916 of 4,059 executable lines in
+`crates/*/src/**/*.rs` (96.48%, including inline tests). The deployment
+module covers 372 of 372 lines and the bridge distribution adapter covers
+130 of 131. All 248 functions have mappings. The 17 scores in the 10–30
 review band peak at 26 for the existing obstacle mapping. The new
 `Program::compile` scores 11 with every executable line covered. Each check
 guards a separate admission condition and runs during staging. Existing

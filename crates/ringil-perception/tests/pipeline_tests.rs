@@ -164,14 +164,11 @@ fn measure(
 }
 
 #[test]
-fn scalar_adapter_denies_incompatible_engines_and_malformed_sessions()
--> Result<()> {
+fn scalar_adapter_denies_incompatible_engines_and_malformed_sessions() {
     use ringil_core::deployment::Inference;
     use ringil_perception::ScalarModel;
     assert!(ScalarModel::load("unavailable", b"").is_err());
     assert!(ScalarModel::load("onnx.i32.v1", b"invalid").is_err());
-    let path = std::path::PathBuf::from(std::env::var("MODEL_DIR")?);
-    let detector = std::fs::read(path.join("yolo26s.onnx"))?;
-    assert!(ScalarModel::load("onnx.i32.v1", &detector).is_err());
-    Ok(())
+    let detector = include_bytes!("../../../tests/fixtures/onnx/yolo26s.onnx");
+    assert!(ScalarModel::load("onnx.i32.v1", detector).is_err());
 }

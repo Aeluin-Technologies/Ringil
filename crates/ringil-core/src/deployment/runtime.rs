@@ -1,12 +1,14 @@
 //! Single-writer activation and a bounded transactional replay outbox.
 
 use std::collections::VecDeque;
+use std::fmt;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail, ensure};
 use opentelemetry::metrics::{Counter, Histogram};
 use opentelemetry::trace::SpanContext;
-use serde::{Deserialize, Serialize};
+use serde::de::{Error as _, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use vision_orchestration::deployment::{
     Grant, Identity, Inventory, MAX_ENVELOPE, PublicKey, Record, Target,
 };
@@ -60,7 +62,56 @@ pub struct Checkpoint {
     highest_revision: u64,
     watermark: u64,
     last_time: u64,
+    #[serde(deserialize_with = "decode_pending")]
     pending: VecDeque<Vec<u8>>,
+}
+
+/// Bound both dimensions during recovery. A small JSON file can otherwise
+/// allocate thousands of separate reports before admission checks run.
+struct Bounded<T, const LIMIT: usize>(Vec<T>);
+
+impl<'de, T: Deserialize<'de>, const LIMIT: usize> Deserialize<'de>
+    for Bounded<T, LIMIT>
+{
+    fn deserialize<D: Deserializer<'de>>(
+        decoder: D,
+    ) -> Result<Self, D::Error> {
+        decoder.deserialize_seq(Self(Vec::new()))
+    }
+}
+
+impl<'de, T: Deserialize<'de>, const LIMIT: usize> Visitor<'de>
+    for Bounded<T, LIMIT>
+{
+    type Value = Self;
+
+    fn expecting(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(out, "at most {LIMIT} entries")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(
+        mut self,
+        mut seq: A,
+    ) -> Result<Self, A::Error> {
+        while let Some(item) = seq.next_element()? {
+            if self.0.len() == LIMIT {
+                return Err(A::Error::invalid_length(LIMIT + 1, &self));
+            }
+            self.0.push(item);
+        }
+        Ok(self)
+    }
+}
+
+fn decode_pending<'de, D: Deserializer<'de>>(
+    decoder: D,
+) -> Result<VecDeque<Vec<u8>>, D::Error> {
+    let Bounded(reports) =
+        Bounded::<Bounded<u8, MAX_ENVELOPE>, OUTBOX>::deserialize(decoder)?;
+    if reports.iter().any(|report| report.0.is_empty()) {
+        return Err(D::Error::custom("empty report"));
+    }
+    Ok(reports.into_iter().map(|report| report.0).collect())
 }
 
 struct Active<M> {

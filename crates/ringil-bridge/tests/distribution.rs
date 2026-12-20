@@ -284,17 +284,15 @@ fn signed_onnx_release_replays_offline_and_returns_a_bound_observation()
     lab.inventory.inference = Some("onnx.i32.v1".try_into()?);
     let mut grant = lab.grant(1, 1, GOL)?;
     let plan = std::str::from_utf8(PLAN)?.replace("false", "true");
-    let weights = std::fs::read(
-        std::path::Path::new(&std::env::var("MODEL_DIR")?).join("scalar.onnx"),
-    )?;
+    let weights = include_bytes!("../../../tests/fixtures/onnx/scalar.onnx");
     grant.workload.pipeline = Target::new(plan.as_bytes())?;
     grant.workload.model = Some(Model {
         engine: "onnx.i32.v1".try_into()?,
-        weights: Target::new(&weights)?,
+        weights: Target::new(weights)?,
     });
     let signed = lab.sign(&grant)?;
     let repo =
-        publication::publish(&signed, &[plan.as_bytes(), GOL, &weights])?;
+        publication::publish(&signed, &[plan.as_bytes(), GOL, weights])?;
     let cache = tempfile::tempdir()?;
     let disk = tempfile::tempdir()?;
     let mut source = Tuf::open(&repo.root, repo.base.path(), cache.path())?;
@@ -358,8 +356,42 @@ fn signed_onnx_release_replays_offline_and_returns_a_bound_observation()
 }
 
 #[test]
+fn checkpoint_enforces_queue_limits_before_reopening() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    drop(Disk::provision(dir.path())?);
+    let path = dir.path().join("state");
+    let checkpoint = |pending: Vec<Vec<u8>>| -> Result<_> {
+        let value = serde_json::json!({
+            "active": Target::new(b"assignment")?,
+            "previous": null,
+            "highest_revision": 1,
+            "watermark": 32,
+            "last_time": 1,
+            "pending": pending,
+        });
+        std::fs::write(&path, serde_json::to_vec(&value)?)?;
+        Ok(Disk::open(dir.path()).is_ok())
+    };
+    assert!(checkpoint(vec![vec![255; MAX_ENVELOPE]; 32])?);
+    assert!(!checkpoint(vec![vec![1]; 33])?);
+    assert!(!checkpoint(vec![vec![1; MAX_ENVELOPE + 1]])?);
+    assert!(!checkpoint(vec![Vec::new()])?);
+    let mut bytes =
+        serde_json::to_vec(&ringil_core::deployment::Checkpoint::default())?;
+    bytes.extend_from_slice(b"{}");
+    std::fs::write(&path, &bytes)?;
+    assert!(Disk::open(dir.path()).is_err());
+    bytes.truncate(bytes.len() - 2);
+    bytes.resize(1_100_001, b' ');
+    std::fs::write(&path, bytes)?;
+    assert!(Disk::open(dir.path()).is_err());
+    Ok(())
+}
+
+#[test]
 fn outbox_preserves_capture_signature_and_enforces_backpressure() -> Result<()>
 {
+    use ringil_core::deployment::Store;
     let dir = tempfile::tempdir()?;
     let mut lab = Lab::new()?;
     let signed = lab.sign(&lab.grant(1, 1, GOL)?)?;
@@ -387,8 +419,8 @@ fn outbox_preserves_capture_signature_and_enforces_backpressure() -> Result<()>
 
     drop(run);
     let path = dir.path().join("state");
-    let mut state: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path)?)?;
+    let mut state =
+        serde_json::to_value(Disk::open(dir.path())?.checkpoint()?)?;
     let byte = state
         .get_mut("pending")
         .and_then(|queue| queue.get_mut(0))

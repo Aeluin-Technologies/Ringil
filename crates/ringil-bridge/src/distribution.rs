@@ -6,8 +6,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use ringil_core::deployment::{Checkpoint, Store};
+use serde::Deserialize;
 use tempfile::NamedTempFile;
 use vision_orchestration::deployment::Target;
+
+const MAX_CHECKPOINT_BYTES: u64 = 1_100_000;
 
 /// Operator-owned private directory, distinct from any mirror or TUF
 /// datastore.
@@ -84,10 +87,19 @@ impl Store for Disk {
     fn checkpoint(&self) -> Result<Checkpoint> {
         ensure!(!self.fenced, "reopen uncertain storage");
         let file = File::open(self.root.join("state"))?;
-        ensure!(file.metadata()?.len() <= 1_100_000, "oversized checkpoint");
-        Ok(serde_json::from_reader(std::io::BufReader::new(
-            file.take(1_100_001),
-        ))?)
+        let metadata = file.metadata()?;
+        ensure!(metadata.is_file(), "invalid checkpoint file");
+        ensure!(
+            metadata.len() <= MAX_CHECKPOINT_BYTES,
+            "oversized checkpoint"
+        );
+        let mut input =
+            std::io::BufReader::new(file).take(MAX_CHECKPOINT_BYTES + 1);
+        let mut decoder = serde_json::Deserializer::from_reader(&mut input);
+        let checkpoint = Checkpoint::deserialize(&mut decoder)?;
+        decoder.end()?;
+        ensure!(input.limit() > 0, "oversized checkpoint");
+        Ok(checkpoint)
     }
 
     fn commit(&mut self, state: &Checkpoint) -> Result<()> {
