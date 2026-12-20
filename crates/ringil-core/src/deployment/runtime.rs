@@ -17,6 +17,9 @@ use super::{Inference, Program, Sample};
 
 const OUTBOX: usize = 32;
 
+mod retention;
+pub use retention::Retention;
+
 /// Only content addresses cross the download port.
 pub trait Repository {
     /// Fetch at most the declared length, including transport decoding.
@@ -130,6 +133,8 @@ pub struct Runtime<'a, S, M> {
     active: Option<Active<M>>,
     state: Checkpoint,
     clock_dirty: bool,
+    can_retain: bool,
+    last_reported: Option<Record>,
     evaluation: Histogram<u64>,
     rejected: Counter<u64>,
 }
@@ -171,6 +176,8 @@ impl<'a, S: Store, M: Inference> Runtime<'a, S, M> {
             active: None,
             state,
             clock_dirty: false,
+            can_retain: false,
+            last_reported: None,
         })
     }
 
@@ -215,6 +222,8 @@ impl<'a, S: Store, M: Inference> Runtime<'a, S, M> {
             "activated verified analytics"
         );
         self.state = next;
+        self.last_reported = None;
+        self.can_retain = false;
         self.active = Some(Active { grant, id, program });
         Ok(())
     }
@@ -316,6 +325,8 @@ impl<'a, S: Store, M: Inference> Runtime<'a, S, M> {
     /// Fails for missing or damaged state, an expired lease or ABI drift.
     #[tracing::instrument(name = "ringil.deployment.resume", skip_all)]
     pub fn resume(&mut self, now: u64) -> Result<()> {
+        self.last_reported = None;
+        self.can_retain = false;
         self.active = None;
         self.advance_clock(now)?;
         let id = self.state.active.context("not provisioned")?;
@@ -332,10 +343,11 @@ impl<'a, S: Store, M: Inference> Runtime<'a, S, M> {
     /// Rejects replay, saturation, expired authority or failed persistence.
     pub fn observe(
         &mut self,
-        sample: Sample,
+        sample: Sample<'_>,
         now: u64,
         span: &SpanContext,
     ) -> Result<bool> {
+        self.can_retain = false;
         let result = self.capture(sample, now, span);
         if result.is_err() {
             self.rejected.add(1, &[]);
@@ -345,7 +357,7 @@ impl<'a, S: Store, M: Inference> Runtime<'a, S, M> {
 
     fn capture(
         &mut self,
-        sample: Sample,
+        sample: Sample<'_>,
         now: u64,
         span: &SpanContext,
     ) -> Result<bool> {
@@ -364,32 +376,71 @@ impl<'a, S: Store, M: Inference> Runtime<'a, S, M> {
         let assignment = active.id;
         let duration_ns = u64::try_from(started.elapsed().as_nanos())?;
         self.evaluation.record(duration_ns, &[]);
-        self.enqueue(&Record {
-            assignment,
-            timestamp_ns: sample.timestamp_ns(),
-            captured: now,
-            observation,
-            score,
-            event,
-            trace_id: span.trace_id().to_bytes(),
-            span_id: span.span_id().to_bytes(),
-            duration_ns,
-        })?;
+        let heartbeat =
+            active.program.heartbeat_ns.map(std::num::NonZeroU64::get);
+        self.enqueue(
+            Record {
+                assignment,
+                timestamp_ns: sample.timestamp_ns(),
+                captured: now,
+                observation,
+                score,
+                event,
+                trace_id: span.trace_id().to_bytes(),
+                span_id: span.span_id().to_bytes(),
+                duration_ns,
+            },
+            heartbeat,
+        )?;
         Ok(event)
     }
 
-    fn enqueue(&mut self, record: &Record) -> Result<()> {
-        let report = self.device.report(record)?;
+    fn enqueue(
+        &mut self,
+        record: Record,
+        heartbeat: Option<u64>,
+    ) -> Result<()> {
+        // Even a suppressed duplicate must advance the durable replay fence.
+        let repeat = self.last_reported.as_ref().zip(heartbeat).is_some_and(
+            |(last, interval)| {
+                last.observation == record.observation &&
+                    last.score == record.score &&
+                    last.event == record.event &&
+                    record.timestamp_ns.get() - last.timestamp_ns.get() <
+                        interval
+            },
+        );
         let state = &mut self.state;
         let old = state.watermark;
+        if !repeat {
+            state.pending.push_back(self.device.report(&record)?);
+        }
         state.watermark = record.timestamp_ns.get();
-        state.pending.push_back(report);
         if let Err(error) = self.store.commit(state) {
             state.watermark = old;
-            state.pending.pop_back().context("missing pending entry")?;
+            if !repeat {
+                state.pending.pop_back().context("missing pending entry")?;
+            }
             return Err(error);
         }
+        if !repeat {
+            self.last_reported = Some(record);
+            self.can_retain = true;
+        }
         Ok(())
+    }
+
+    /// Send only the signed observation. Intake resolves its assignment digest
+    /// from the director's publication history before issuing the receipt.
+    ///
+    /// # Errors
+    /// Stops on expiry, connectivity loss, invalid receipt or storage failure.
+    pub fn flush_reports(
+        &mut self,
+        now: u64,
+        mut send: impl FnMut(&[u8]) -> Result<Vec<u8>>,
+    ) -> Result<usize> {
+        self.flush(now, |_, report| send(report))
     }
 
     /// Deliver in order and remove only individually authenticated receipts.

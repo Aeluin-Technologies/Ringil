@@ -1,6 +1,6 @@
 //! Closed, data-only programs for replay. No host effect or path is accepted.
 
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 
 use anyhow::{Context, Result, bail, ensure};
 use galadril_ontology::semantic::Project;
@@ -9,6 +9,7 @@ use galadril_ontology::{
     Declaration, FieldKind, ModuleVersion, Primitive, SymbolRef, TypeRef,
 };
 use serde::Deserialize;
+pub use vision_orchestration::inference::{Backend, Shape, TensorSession};
 
 use crate::gol::{Condition, Facts, checked, derivation, invariants};
 
@@ -25,6 +26,19 @@ pub trait Inference: Sized {
     /// # Errors
     /// Rejects invalid tensors, unavailable sessions and arithmetic failures.
     fn score(&mut self, input: i32) -> Result<i32>;
+
+    /// Fixed tensor layouts for a local feature extractor.
+    fn tensor_layout(&self) -> Option<(&Shape, &Shape)> {
+        None
+    }
+
+    /// Return only the approved fixed-point output of a borrowed tensor.
+    ///
+    /// # Errors
+    /// Scalar providers and invalid or unrepresentable outputs fail closed.
+    fn project(&mut self, _: &[f32], _: usize, _: NonZeroU32) -> Result<i32> {
+        bail!("tensor input unavailable")
+    }
 }
 
 /// A host without inference cannot load even a correctly signed model.
@@ -44,7 +58,41 @@ impl Inference for NoInference {
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
 enum Input {
     Scalar,
-    DistanceMm { east: i32, north: i32 },
+    DistanceMm {
+        east: i32,
+        north: i32,
+    },
+    Tensor {
+        input: Shape,
+        output: Shape,
+        component: usize,
+        scale: NonZeroU32,
+    },
+}
+
+impl Input {
+    fn bind(&self, shapes: Option<(&Shape, &Shape)>) -> Result<()> {
+        match (self, shapes) {
+            (
+                Self::Tensor {
+                    input,
+                    output,
+                    component,
+                    ..
+                },
+                Some(layout),
+            ) => {
+                ensure!(
+                    layout == (input, output) &&
+                        *component < output.elements(),
+                    "incompatible tensor binding"
+                );
+            },
+            (Self::Scalar | Self::DistanceMm { .. }, None) => {},
+            _ => bail!("incompatible inference profile"),
+        }
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -55,24 +103,38 @@ struct Plan<'a> {
     version: &'a str,
     predicate: &'a str,
     inference: bool,
+    heartbeat_ns: Option<NonZeroU64>,
     max_age_ms: u32,
 }
 
 #[derive(Clone, Copy)]
-enum Measurement {
+enum Measurement<'a> {
     Scalar(i32),
     Fix(i32, i32),
+    Tensor(&'a [f32]),
 }
 
 /// A single ordered replay input. Its clock is independent of lease time.
 #[derive(Clone, Copy)]
-pub struct Sample {
+pub struct Sample<'a> {
     timestamp: NonZeroU64,
-    measurement: Measurement,
+    measurement: Measurement<'a>,
     age_ms: u32,
 }
 
-impl Sample {
+impl<'a> Sample<'a> {
+    /// Borrow contiguous sensor features until the synchronous call returns.
+    ///
+    /// # Errors
+    /// Rejects an unset timestamp. Staged layouts constrain element counts.
+    pub fn tensor(
+        timestamp_ns: u64,
+        values: &'a [f32],
+        age_ms: u32,
+    ) -> Result<Self> {
+        Self::new(timestamp_ns, Measurement::Tensor(values), age_ms)
+    }
+
     /// Admit a fixed-point value in the configured input units.
     ///
     /// # Errors
@@ -96,7 +158,7 @@ impl Sample {
 
     fn new(
         timestamp_ns: u64,
-        measurement: Measurement,
+        measurement: Measurement<'a>,
         age_ms: u32,
     ) -> Result<Self> {
         Ok(Self {
@@ -117,6 +179,7 @@ impl Sample {
 pub struct Program<M> {
     input: Input,
     age_limit: u32,
+    heartbeat_ns: Option<NonZeroU64>,
     model: Option<M>,
     condition: Condition,
     checks: Contract,
@@ -140,6 +203,13 @@ impl<M: Inference> Program<M> {
             "invalid queue deadline"
         );
         ensure!(plan.inference == model.is_some(), "unbound inference step");
+        ensure!(
+            plan.heartbeat_ns
+                .is_none_or(|interval| interval.get() <= 60_000_000_000),
+            "heartbeat exceeds one minute"
+        );
+        plan.input
+            .bind(model.as_ref().and_then(Inference::tensor_layout))?;
         let project = checked("package.gol", std::str::from_utf8(source)?)?;
         let module =
             ModuleVersion::new(plan.module.parse()?, plan.version.parse()?);
@@ -151,16 +221,27 @@ impl<M: Inference> Program<M> {
         Ok(Self {
             input: plan.input,
             age_limit: plan.max_age_ms,
+            heartbeat_ns: plan.heartbeat_ns,
             model,
             condition,
             checks,
         })
     }
 
-    fn observation(&self, sample: Sample) -> Result<i32> {
+    fn observation(&mut self, sample: Sample<'_>) -> Result<i32> {
         ensure!(sample.age_ms <= self.age_limit, "queue deadline exceeded");
         match (&self.input, sample.measurement) {
             (Input::Scalar, Measurement::Scalar(value)) => Ok(value),
+            (
+                Input::Tensor {
+                    component, scale, ..
+                },
+                Measurement::Tensor(values),
+            ) => self
+                .model
+                .as_mut()
+                .context("missing tensor model")?
+                .project(values, *component, *scale),
             (Input::DistanceMm { east, north }, Measurement::Fix(x, y)) => {
                 let dx = i128::from(x) - i128::from(*east);
                 let dy = i128::from(y) - i128::from(*north);
@@ -174,15 +255,17 @@ impl<M: Inference> Program<M> {
     ///
     /// # Errors
     /// Rejects stale, incompatible or unrepresentable facts and failed checks.
-    pub fn evaluate(&mut self, sample: Sample) -> Result<(i32, bool)> {
+    pub fn evaluate(&mut self, sample: Sample<'_>) -> Result<(i32, bool)> {
         let value = self.observation(sample)?;
         self.decide(value)
     }
 
     fn decide(&mut self, value: i32) -> Result<(i32, bool)> {
         let score = match self.model.as_mut() {
-            Some(model) => model.score(value)?,
-            None => value,
+            Some(model) if !matches!(self.input, Input::Tensor { .. }) => {
+                model.score(value)?
+            },
+            _ => value,
         };
         let owner = self.checks.owner();
         let observed = ("observation", Scalar::I32(value));
@@ -238,4 +321,4 @@ fn validate_shape(project: &Project, owner: &SymbolRef) -> Result<()> {
 }
 
 mod runtime;
-pub use runtime::{Checkpoint, Repository, Runtime, Store};
+pub use runtime::{Checkpoint, Repository, Retention, Runtime, Store};

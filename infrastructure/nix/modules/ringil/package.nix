@@ -6,7 +6,7 @@ pkgs.rustPlatform.buildRustPackage {
   cargoLock = {
     lockFile = ../../../../Cargo.lock;
     outputHashes = {
-      "galadril-ontology-0.1.0" = "sha256-SZcJfwo/XuOjcUpzJvqlzhuVZBGrZFHS1lC8Q9n3yD0=";
+      "galadril-ontology-0.1.0" = "sha256-p046meXKJdWDI9MJ2AJPFItandy+ozazhUBQDM5xgBI=";
       "passerelle-0.1.0" = "sha256-t0N5iq6pwbloYpaWA4QUeq5ABu8WoiuOyyZWfSq/MgE=";
     };
   };

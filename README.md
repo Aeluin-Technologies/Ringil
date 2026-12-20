@@ -7,7 +7,8 @@ restarts offline and returns signed observations. It is a library integration
 qualified by isolated replay. PX4 retains flight control and failsafes.
 There is no flight command output or approval for hardware or production.
 
-See the [phase-one report and remaining work](docs/phase-one.md), the
+See the [local inference measurements and raw export controls](docs/local-inference.md),
+the [phase-one report and remaining work](docs/phase-one.md), the
 [qualification record](docs/qualification.md) and the
 [engineering skill](.agents/skills/ringil-engineering/SKILL.md).
 

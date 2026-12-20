@@ -1,4 +1,5 @@
 pub mod buffalo;
+pub mod tensor;
 pub mod yolo;
 
 use std::path::Path;

@@ -1,0 +1,1 @@
+{"input":{"tensor":{"input":[1,3,64,64],"output":[1,1,6],"component":4,"scale":100}},"module":"lab.scalar","version":"1.0.0","predicate":"Detect","inference":true,"max_age_ms":100}

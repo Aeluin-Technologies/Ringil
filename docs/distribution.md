@@ -44,11 +44,11 @@ before signing. These are integration oracles with no accuracy claim.
 
 | Boundary | Decision after the phase-one audit |
 | --- | --- |
-| Galadril | [Pinned Rust director and contract](https://github.com/Aeluin-Technologies/Galadril/blob/e43a364a781da3b6f3e4a3063779efbf4e2eaf94/platform/vision/orchestration/DEPLOYMENT.md) own inventory, resource admission, exact workload references, signatures and receipts. The host owns enrollment, current authorization and durable deduplication. No new service, scheduler or Ray dependency. |
-| GOL | [Compiler-owned validation](https://github.com/Aeluin-Technologies/Galadril/blob/e43a364a781da3b6f3e4a3063779efbf4e2eaf94/platform/ontology/rust/src/validation/compile.rs) binds typed local predicates directly. Ringil supplies borrowed scalar facts. The duplicate JSON projection is gone. The Dora provenance codec still enables archive support. |
+| Galadril | [Pinned Rust director and contract](https://github.com/Aeluin-Technologies/Galadril/blob/ebb5dbac4304a63c6ee6816968d81c31d94ef59e/platform/vision/orchestration/DEPLOYMENT.md) own inventory, resource admission, exact workload references, signatures and receipts. The host owns enrollment, current authorization and durable deduplication. No new service, scheduler or Ray dependency. |
+| GOL | [Compiler-owned validation](https://github.com/Aeluin-Technologies/Galadril/blob/ebb5dbac4304a63c6ee6816968d81c31d94ef59e/platform/ontology/rust/src/validation/compile.rs) binds typed local predicates directly. Ringil supplies borrowed scalar facts. The duplicate JSON projection is gone. The Dora provenance codec still enables archive support. |
 | ringil-core | [Program](../crates/ringil-core/src/deployment.rs) compiles data and evaluates facts. [Runtime](../crates/ringil-core/src/deployment/runtime.rs) sequences staging, admission and return via repository, storage, inference and delivery ports. The standalone default library excludes the three mission fixtures. |
 | Phase-one adapters | The existing bridge and perception packages explicitly enable `phase-one`. Their thermal, IMU and obstacle examples use [test sources](../tests/fixtures/gol) and keep their original ABI, worker budgets and clocks. Signed updates do not replace these running processes. |
-| Middleware and inference | [Bridge](../crates/ringil-bridge/src/distribution.rs) owns filesystem TUF and disk I/O. ROS 2, Zenoh and Dora remain outside the core. [Perception](../crates/ringil-perception/src/models.rs) loads verified ONNX bytes in a CPU session with one input and output of shape [1] and type int32. Paths and providers are host-owned. |
+| Middleware and inference | [Bridge](../crates/ringil-bridge/src/distribution.rs) owns filesystem TUF and disk I/O. ROS 2, Zenoh and Dora remain outside the core. [Perception](../crates/ringil-perception/src/models.rs) loads verified ONNX bytes for scalar int32 or fixed-shape float32 sessions. Paths and providers are host-owned. |
 
 ## Publication and admission
 
@@ -81,8 +81,9 @@ before signing. These are integration oracles with no accuracy claim.
 5. The closed `ringil.scalar.v1` plan selects a scalar or
    `{"distance_mm":{"east":100,"north":200}}` for its `input`. Range is the
    integer floor of horizontal distance from an already localized east/north
-   fix in millimetres. It cannot steer a vehicle. The model ABI is
-   `onnx.i32.v1`. The queue deadline is configurable from 1 through 250 ms.
+   fix in millimetres. It cannot steer a vehicle. The scalar model ABI is
+   `onnx.i32.v1`. The [tensor profile](local-inference.md) adds borrowed
+   float32 inputs, CPU or TensorRT admission and optional repeat suppression. The queue deadline is configurable from 1 through 250 ms.
    Unknown fields, unsupported GOL, effects and missing facts are rejected.
    The model and predicate can change the analytic result only.
 
@@ -130,18 +131,20 @@ Saturation or an expired head stops progress without discarding evidence.
 
 ## Local qualification
 
-The ARM64 Darwin Nix run exercises 13 distribution cases and six standalone
+The ARM64 Darwin Nix run exercises 17 distribution cases and six standalone
 program tests. The workspace also replays the original two-stream admission
 test and all 577 video frames. The Clippy gates cover the ONNX test and
 Jetson feature sets separately. Rustdoc runs with warnings denied.
 
-The LLVM report covers 3,916 of 4,059 executable lines in
-`crates/*/src/**/*.rs` (96.48%, including inline tests). The deployment
-module covers 372 of 372 lines and the bridge distribution adapter covers
-130 of 131. All 248 functions have mappings. The 17 scores in the 10–30
+The LLVM report covers 4,182 of 4,329 executable lines in
+`crates/*/src/**/*.rs` (96.60%, including inline tests). The deployment
+module covers 554 of 556 lines and the bridge distribution adapter covers
+130 of 131. All 268 functions have mappings. The 18 scores in the 10–30
 review band peak at 26 for the existing obstacle mapping. The new
-`Program::compile` scores 11 with every executable line covered. Each check
-guards a separate admission condition and runs during staging. Existing
+`Program::compile` scores 12 with every executable line covered. Each check
+guards a separate admission condition and runs during staging. The outbox
+commit scores 10.01 or less. Its separate branches preserve the watermark
+and pending queue on failure even when a repeat is suppressed. Existing
 event-loop and camera failure paths still need fault injection. These are
 line measurements and do not establish branch or hardware coverage.
 
@@ -172,7 +175,7 @@ The rows include timer overhead and process peak resident bytes from
   audited disposal of expired results, safe garbage collection and recovery
   of lost state require operator policy. The synchronous worker allocates,
   signs and rewrites a bounded queue. No hard real-time claim applies.
-- This profile consumes recorded positions and scalar facts. Pose estimation,
+- This profile consumes recorded positions, scalar facts and local tensors. Pose estimation,
   navigation control, arbitrary graphs, live dynamic camera workloads, GPU
   inference, hardware and flight are outside the evidence. Keep the
   [phase-one transport and safety gates](qualification.md#release-gates) open.
