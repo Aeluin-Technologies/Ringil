@@ -9,7 +9,7 @@ use super::{Condition, Facts, checked, invariants, threshold};
 use crate::{Reading, State};
 
 pub(crate) const THERMAL_SOURCE: &str =
-    include_str!("../../ontology/telemetry.gol");
+    include_str!("../../../../tests/fixtures/gol/telemetry.gol");
 
 pub(crate) struct ThermalRules {
     lower: Condition,

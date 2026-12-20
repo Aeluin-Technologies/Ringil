@@ -18,6 +18,16 @@ def runtime_dependencies(package):
 
 
 class RuntimeBoundary(unittest.TestCase):
+    def test_embedded_core_uses_checked_compiler_and_external_workloads(self):
+        root = Path("crates/ringil-core")
+        self.assertFalse((root / "ontology").exists())
+        self.assertNotIn("Contract::decode", (root / "src/gol/contract.rs").read_text())
+        self.assertNotIn("tough", manifest("ringil-core")["dependencies"])
+        self.assertIn("tough", manifest("ringil-bridge")["dependencies"])
+        self.assertEqual(manifest("ringil-core")["features"]["default"], [])
+        for name in ("telemetry", "perception", "imu"):
+            self.assertTrue((Path("tests/fixtures/gol") / (name + ".gol")).is_file())
+
     def test_workspace_binaries_do_not_link_the_swarm_transport(self):
         for package in ("ringil-bridge", "ringil-perception"):
             names = runtime_dependencies(package)

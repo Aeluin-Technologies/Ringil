@@ -1,11 +1,13 @@
 # Ringil
 
-Ringil analyses robotics telemetry locally. **Phase one covers offline replay
-and isolated simulation with one disarmed vehicle.** PX4 retains flight control
-and failsafes. The analytics dataflow has no flight command output.
-Hardware and production use remain unqualified.
+Ringil analyses robotics telemetry locally. Galadril can assign a signed GOL
+contract, declarative plan and optional ONNX model to one enrolled device.
+The [distribution profile](docs/distribution.md) runs from a local TUF mirror,
+restarts offline and returns signed observations. It is a library integration
+qualified by isolated replay. PX4 retains flight control and failsafes.
+There is no flight command output or approval for hardware or production.
 
-See the [phase report and remaining work](docs/phase-one.md), the
+See the [phase-one report and remaining work](docs/phase-one.md), the
 [qualification record](docs/qualification.md) and the
 [engineering skill](.agents/skills/ringil-engineering/SKILL.md).
 
@@ -18,6 +20,7 @@ examples then run offline without Galadril services, a broker, Ray or a GPU.
 ```sh
 nix flake check --accept-flake-config
 nix run .#test --accept-flake-config
+nix run .#test --accept-flake-config -- --distribution
 target/debug/ringil-bridge --simulate
 work=$(mktemp -d)
 DORA_TEST_WITH_INPUTS="$PWD/crates/ringil-bridge/tests/fixtures/imu.json" \
@@ -27,13 +30,13 @@ cat "$work/imu.jsonl"
 ```
 
 Run these commands from the repository root with the default Cargo target
-directory. The [thermal rules](crates/ringil-core/ontology/telemetry.gol) classify
+directory. The [thermal rules](tests/fixtures/gol/telemetry.gol) classify
 300,000 observations into equal groups. Below −20 °C is cold and 60 °C or
 above is hot. On the ROS path the same GOL module rejects readings held
 for more than 250 ms in the local receiver. That simulation limit uses
 a monotonic clock and says nothing about network transit or PX4 time.
 The offline replay supplies zero queue delay.
-The [IMU rule](crates/ringil-core/ontology/imu.gol) emits
+The [IMU rule](tests/fixtures/gol/imu.gol) emits
 `First`, `Continuous`, then `Gap` for 4,000, 8,000 and 28,000 µs. The
 fixture also injects zero, an out-of-range Dora timestamp and a duplicate.
 The bridge rejects all three and continues. These are
@@ -79,14 +82,16 @@ nix run .#test --accept-flake-config -- --camera /path/to/yolo26s.onnx
 
 - [ringil-core](crates/ringil-core) runs GOL rules and invariants through
   Galadril's pinned Rust parser, semantic analyzer and scalar evaluator.
-  Its IMU and thermal streams share one Galadril worker supervisor per bridge.
+  The default library has no mission fixture. The legacy adapters opt into
+  `phase-one` for their IMU, thermal and obstacle replays.
 - [ringil-dora](crates/ringil-dora) binds local GOL provenance to Dora
   outputs and propagates trace parents through Galadril telemetry.
-- [ringil-bridge](crates/ringil-bridge) adapts ROS 2 over Zenoh and Dora
-  events to typed observations. The core has no middleware dependency.
+- [ringil-bridge](crates/ringil-bridge) owns the disk and TUF adapters.
+  It adapts ROS 2 over Zenoh and Dora events to typed observations.
+  The core has no middleware dependency.
 - [ringil-perception](crates/ringil-perception) decodes ROS images in
   Arrow, evaluates an ONNX detector and tracks obstacles. Each output
-  batch passes the [perception contract](crates/ringil-core/ontology/perception.gol)
+  batch passes the [perception contract](tests/fixtures/gol/perception.gol)
   before publication. This process runs separately
   from the flight controller. The executable requires an absolute
   `MODEL_DIR` and an explicit `ORT_DYLIB_PATH`. The library takes the

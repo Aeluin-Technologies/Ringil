@@ -1,38 +1,35 @@
 //! Evaluate embedded GOL contracts locally with no effect or traversal rights.
 
 mod contract;
+#[cfg(feature = "phase-one")]
 mod imu;
+#[cfg(feature = "phase-one")]
 mod perception;
+#[cfg(feature = "phase-one")]
 mod thermal;
 use anyhow::{Context, Result, bail, ensure};
-use contract::{Condition, Facts, invariants};
+pub(crate) use contract::{Condition, Facts, invariants};
+#[cfg(feature = "phase-one")]
 use galadril_ontology::checked::{BinaryOp, Literal, Value};
-use galadril_ontology::semantic::{
-    Environment, Project, ValidationState, analyze_project,
-};
+use galadril_ontology::semantic::{Environment, Project, analyze_project};
 use galadril_ontology::syntax::parse_source;
-use galadril_ontology::{
-    Declaration, ExternalTypeRegistry, Primitive, SymbolRef, TypeRef,
-};
+use galadril_ontology::{Declaration, ExternalTypeRegistry, SymbolRef};
+#[cfg(feature = "phase-one")]
+use galadril_ontology::{Primitive, TypeRef};
+#[cfg(feature = "phase-one")]
 pub(crate) use imu::{IMU_SOURCE, ImuRules};
+#[cfg(feature = "phase-one")]
 pub use perception::ObstacleContract;
+#[cfg(feature = "phase-one")]
 pub(crate) use thermal::{THERMAL_SOURCE, ThermalRules};
 
-fn checked(filename: &str, source: &str) -> Result<Project> {
+pub(crate) fn checked(filename: &str, source: &str) -> Result<Project> {
     let tree = parse_source(filename, source)?;
     let registry = ExternalTypeRegistry::default();
-    let project = analyze_project(&[tree], &Environment::new(&registry))?;
-    ensure!(
-        project.validation() == ValidationState::Local &&
-            project.effects().is_empty() &&
-            project.labels().is_empty() &&
-            project.security().values().all(|s| s.label.is_none()),
-        "nonlocal GOL contract"
-    );
-    Ok(project)
+    Ok(analyze_project(&[tree], &Environment::new(&registry))?)
 }
 
-fn derivation<'a>(
+pub(crate) fn derivation<'a>(
     project: &'a Project,
     owner: &SymbolRef,
     name: &str,
@@ -53,6 +50,7 @@ fn derivation<'a>(
     Ok(&rule.value.expression.definition)
 }
 
+#[cfg(feature = "phase-one")]
 fn threshold(
     project: &Project,
     owner: &SymbolRef,

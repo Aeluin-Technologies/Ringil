@@ -9,7 +9,8 @@ use sha2::{Digest, Sha256};
 use super::{Facts, checked, invariants};
 use crate::Obstacle;
 
-const PERCEPTION_SOURCE: &str = include_str!("../../ontology/perception.gol");
+const PERCEPTION_SOURCE: &str =
+    include_str!("../../../../tests/fixtures/gol/perception.gol");
 
 /// Prevent NaNs, infinities and saturating casts from manufacturing valid
 /// facts.

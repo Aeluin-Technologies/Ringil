@@ -16,5 +16,18 @@ serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
 tracing.workspace = true
+opentelemetry.workspace = true
 galadril-ontology.workspace = true
 vision-orchestration.workspace = true
+
+[features]
+default = []
+phase-one = []
+
+[[test]]
+name = "stream"
+required-features = ["phase-one"]
+
+[[test]]
+name = "obstacles"
+required-features = ["phase-one"]

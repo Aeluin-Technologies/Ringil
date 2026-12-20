@@ -10,7 +10,7 @@ exec "$@" -C instrument-coverage
 WRAPPER
 chmod +x "$out/rustc"
 export RUSTC_WORKSPACE_WRAPPER="$(cd "$out" && pwd)/rustc"
-cargo test --workspace --tests --locked --features ringil-perception/onnx-tests --message-format=json > "$out/build.jsonl"
+cargo test --workspace --tests --locked --features ringil-bridge/onnx-tests --message-format=json > "$out/build.jsonl"
 python3 - "$out/build.jsonl" > "$out/objects" <<'PY'
 import json
 import sys

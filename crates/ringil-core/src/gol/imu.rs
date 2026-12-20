@@ -8,7 +8,8 @@ use galadril_ontology::{ModuleVersion, Version};
 use super::{Condition, Facts, checked, derivation, invariants, threshold};
 use crate::{Continuity, ImuSample, ImuStamp};
 
-pub(crate) const IMU_SOURCE: &str = include_str!("../../ontology/imu.gol");
+pub(crate) const IMU_SOURCE: &str =
+    include_str!("../../../../tests/fixtures/gol/imu.gol");
 
 pub(crate) struct ImuRules {
     gap: Condition,

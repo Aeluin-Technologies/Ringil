@@ -175,7 +175,7 @@ def flow(work, binary):
 
 
 def measure(work, binary, acquire):
-    digest = hashlib.sha256(Path("crates/ringil-core/ontology/imu.gol").read_bytes()).hexdigest()
+    digest = hashlib.sha256(Path("tests/fixtures/gol/imu.gol").read_bytes()).hexdigest()
     rows = []
     latency = []
     with flow(work, binary) as (source, responses):

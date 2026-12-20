@@ -3,7 +3,8 @@
 Keep Lyrical. Retain uXRCE-DDS as the reference to qualify.
 Keep native Zenoh experimental. Neither profile is approved for hardware.
 All flight experiments used a single disarmed, software-only PX4 SIH instance.
-See the [phase report](phase-one.md) for the current boundaries and open work.
+See the [phase report](phase-one.md) for these experiments and the
+[distribution profile](distribution.md) for the subsequent signed replay.
 
 ## Reproduction
 
@@ -97,7 +98,7 @@ Dora before a replacement publisher's fresh reading at timestamp 65.
 Only the latter produced an event. The rejected sample could not advance
 the source watermark. A previously accepted source time still fences replay.
 
-The [telemetry ontology](../crates/ringil-core/ontology/telemetry.gol)
+The [telemetry ontology](../tests/fixtures/gol/telemetry.gol)
 moves to 2.0.0. `OperationalConstraint.queue_age_ns` replaces the unused
 `max_age_ms` input. The compiled `BoundedAge` invariant admits up to
 250,000,000 ns inclusive. This simulation choice tolerates five nominal
@@ -251,7 +252,7 @@ signed metadata range before committing a sample. Applying the message's
 signed accelerometer offset recovers its own sampling time in the same
 boot epoch. It does not convert clocks or supply EKF2 inputs.
 
-The [GOL rules](../crates/ringil-core/ontology/imu.gol) require positive
+The [GOL rules](../tests/fixtures/gol/imu.gol) require positive
 integration windows and three-bit clipping masks. The Rust domain rejects
 nonfinite axes. One worker ticket covers sample checks, clipping and gap
 evaluation. Invalid facts leave the accepted timestamp unchanged. A clipped
@@ -341,9 +342,10 @@ A domain number alone provides no access control.
 
 ## Runtime decisions and engineering audit
 
-The [workspace manifest](../Cargo.toml) pins the three
+The phase-one workspace pinned the three
 Galadril crates to [f7a228e1](https://github.com/Aeluin-Technologies/Galadril/tree/f7a228e171809e00965dfffd974b85db341f2195).
-No Galadril code was copied, modified or vendored. Passerelle is pinned to
+The [current manifest](../Cargo.toml) uses the subsequent upstream bindings.
+Passerelle is pinned to
 `cfec46dac5a36b616da61cd45baeaf5e07b4051e`. Rust 1.99.1, Dora 1.2.0,
 Arrow 59.3.3 and Zenoh 1.10.2 were used for this run. Dora's available
 `ros2-kilted` feature selects its generated compatibility surface. Runtime
@@ -365,16 +367,16 @@ maps Galadril guidance to these boundaries.
   embedded, local, effect-free ontologies. The thermal and IMU modules
   use versions 2.0.0 and 1.2.0 respectively. The perception module has version 1.0.0.
   IMU elapsed time now uses unsigned 64-bit microseconds. The
-  [local adapter](../crates/ringil-core/src/gol/contract.rs) passes
-  compiler-owned expressions through the portable contract decoder at startup.
+  [local adapter](../crates/ringil-core/src/gol/contract.rs) now binds
+  compiler-owned expressions through the upstream Rust API at startup.
   Galadril's `validation::Contract::check` evaluates each derivation and
   the owner invariants for Observation, OperationalConstraint, ImuSample,
   ImuInterval and Obstacle using bounded scalar
   bindings. Only a false single derivation becomes a Boolean false. A failed
   invariant or unavailable fact rejects the sample. This path accepts no
   external contract, traverses no reference and grants no authorization.
-  Enabling the upstream archive feature for its public decoder pulls in
-  Cedar and the GOLC wire library. No archive publication is assumed.
+  The Dora adapter still enables the archive feature to serialize provenance.
+  No archive publication is assumed.
   The pinned security compiler requires approved relationship and Cedar
   inputs. A local source digest cannot stand in for these authorities or a
   registry publication pin.
@@ -482,7 +484,7 @@ allocate. No hard real-time guarantee follows from these results.
 
 ### Perception
 
-The [perception ontology](../crates/ringil-core/ontology/perception.gol)
+The [perception ontology](../tests/fixtures/gol/perception.gol)
 checks every tracked obstacle before Arrow publication. The nominal GOL
 owner is `ringil.perception` version 1.0.0, entity `Obstacle`. A malformed
 row, duplicate track ID or batch of more than 300 obstacles rejects the

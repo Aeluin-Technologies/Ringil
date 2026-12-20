@@ -10,6 +10,18 @@ from quality import functions, line_counts
 
 
 class Metrics(unittest.TestCase):
+    def test_embedded_onnx_fixtures_match_the_synthetic_graphs(self):
+        from onnx_fixtures import generate
+
+        with tempfile.TemporaryDirectory() as work:
+            generate(Path(work))
+            for name in ("scalar.onnx", "yolo26s.onnx"):
+                with self.subTest(model=name):
+                    self.assertEqual(
+                        (Path("tests/fixtures/onnx") / name).read_bytes(),
+                        (Path(work) / name).read_bytes(),
+                    )
+
     def test_quality_report_uses_streams_and_fails_for_unmeasured_functions(self):
         source = Path("crates/ringil-core/src/application.rs").resolve()
         result = subprocess.run(
