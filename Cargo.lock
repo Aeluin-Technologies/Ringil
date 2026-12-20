@@ -2112,7 +2112,7 @@ dependencies = [
 [[package]]
 name = "galadril-ontology"
 version = "0.1.0"
-source = "git+https://github.com/Aeluin-Technologies/Galadril.git?rev=e43a364a781da3b6f3e4a3063779efbf4e2eaf94#e43a364a781da3b6f3e4a3063779efbf4e2eaf94"
+source = "git+https://github.com/Aeluin-Technologies/Galadril.git?rev=ebb5dbac4304a63c6ee6816968d81c31d94ef59e#ebb5dbac4304a63c6ee6816968d81c31d94ef59e"
 dependencies = [
  "cedar-policy",
  "golc-wire",
@@ -2131,7 +2131,7 @@ dependencies = [
 [[package]]
 name = "galadril-telemetry"
 version = "0.1.0"
-source = "git+https://github.com/Aeluin-Technologies/Galadril.git?rev=e43a364a781da3b6f3e4a3063779efbf4e2eaf94#e43a364a781da3b6f3e4a3063779efbf4e2eaf94"
+source = "git+https://github.com/Aeluin-Technologies/Galadril.git?rev=ebb5dbac4304a63c6ee6816968d81c31d94ef59e#ebb5dbac4304a63c6ee6816968d81c31d94ef59e"
 dependencies = [
  "anyhow",
  "opentelemetry",
@@ -2270,7 +2270,7 @@ dependencies = [
 [[package]]
 name = "golc-wire"
 version = "0.1.0"
-source = "git+https://github.com/Aeluin-Technologies/Galadril.git?rev=e43a364a781da3b6f3e4a3063779efbf4e2eaf94#e43a364a781da3b6f3e4a3063779efbf4e2eaf94"
+source = "git+https://github.com/Aeluin-Technologies/Galadril.git?rev=ebb5dbac4304a63c6ee6816968d81c31d94ef59e#ebb5dbac4304a63c6ee6816968d81c31d94ef59e"
 dependencies = [
  "flatbuffers",
 ]
@@ -4947,6 +4947,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "vision-orchestration",
+ "zeroize",
 ]
 
 [[package]]
@@ -6587,7 +6588,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "vision-orchestration"
 version = "0.1.0"
-source = "git+https://github.com/Aeluin-Technologies/Galadril.git?rev=e43a364a781da3b6f3e4a3063779efbf4e2eaf94#e43a364a781da3b6f3e4a3063779efbf4e2eaf94"
+source = "git+https://github.com/Aeluin-Technologies/Galadril.git?rev=ebb5dbac4304a63c6ee6816968d81c31d94ef59e#ebb5dbac4304a63c6ee6816968d81c31d94ef59e"
 dependencies = [
  "ring",
  "serde",

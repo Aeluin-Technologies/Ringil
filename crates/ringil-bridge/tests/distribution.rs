@@ -701,3 +701,256 @@ fn invalid_authority_abi_or_broken_dependencies_cannot_activate() -> Result<()>
     assert!(runtime.observe(Sample::scalar(1, 41, 0)?, 3, &trace(1))?);
     Ok(())
 }
+
+#[test]
+fn raw_capture_requires_local_necessity_and_a_matching_one_shot_permit()
+-> Result<()> {
+    use ringil_core::deployment::Retention;
+    let dir = tempfile::tempdir()?;
+    let mut lab = Lab::new()?;
+    let signed = lab.sign(&lab.grant(1, 1, GOL)?)?;
+    let mut run = Runtime::<_, NoInference>::new(
+        Disk::provision(dir.path())?,
+        &lab.device,
+        lab.director.public(),
+        lab.inventory.clone(),
+    )?;
+    run.update(&signed, &mut lab.mirror, 1)?;
+    let bytes = b"private sample";
+    let mut held = Retention::new(32, 5)?;
+    assert!(Retention::new(0, 5).is_err());
+    assert!(Retention::new(9 << 20, 1).is_err());
+    assert!(Retention::new(32, 301).is_err());
+    assert!(
+        run.retain_latest(&mut held, Media::Audio, bytes, 2)
+            .is_err()
+    );
+    run.observe(Sample::scalar(1, 41, 0)?, 2, &trace(3))?;
+    assert!(
+        run.retain_latest(&mut held, Media::Audio, &[0; 33], 2)
+            .is_err()
+    );
+    run.retain_latest(&mut held, Media::Audio, bytes, 2)?;
+    let mut report = Vec::new();
+    run.flush_reports(3, |message| {
+        assert!(!message.windows(bytes.len()).any(|w| w == bytes));
+        report.extend_from_slice(message);
+        Ok(lab.director.receive(
+            &lab.inventory.device,
+            &signed,
+            message,
+            3,
+            |_, _| Ok(()),
+        )?)
+    })?;
+    let request = held.request(Purpose::Incident, 3)?;
+    assert_eq!(
+        request,
+        RawPermit {
+            assignment: Target::new(&signed)?,
+            report: Target::new(&report)?,
+            payload: Target::new(bytes)?,
+            media: Media::Audio,
+            purpose: Purpose::Incident,
+            valid_from: 3,
+            expires: 7,
+        }
+    );
+    let sign = |request| {
+        lab.director.authorize_raw(
+            &lab.inventory.device,
+            &signed,
+            &report,
+            request,
+            3,
+        )
+    };
+    let permit = sign(&request)?;
+    let mut calls = 0;
+    let mut send = |payload: &[u8]| {
+        calls += 1;
+        assert_eq!(payload, bytes);
+        Ok(())
+    };
+    for bad in [
+        &signed,
+        &sign(&RawPermit {
+            media: Media::Video,
+            ..request
+        })?,
+        &sign(&RawPermit {
+            payload: Target::new(b"other")?,
+            ..request
+        })?,
+    ] {
+        assert!(
+            run.release(&mut held, bad, Purpose::Incident, 3, &mut send)
+                .is_err()
+        );
+    }
+    assert!(
+        run.release(&mut held, &permit, Purpose::Calibration, 3, &mut send)
+            .is_err()
+    );
+    run.release(&mut held, &permit, Purpose::Incident, 4, &mut send)?;
+    assert!(
+        run.release(&mut held, &permit, Purpose::Incident, 4, &mut send)
+            .is_err()
+    );
+    assert_eq!(calls, 1);
+    assert!(held.request(Purpose::Incident, 4).is_err());
+    run.observe(Sample::scalar(2, 41, 0)?, 5, &trace(4))?;
+    run.retain_latest(&mut held, Media::Lidar, bytes, 5)?;
+    assert!(held.purge(9)?.is_none());
+    assert_eq!(held.purge(10)?, Some(bytes.len()));
+    assert!(held.purge(11)?.is_none());
+    assert!(held.purge(10).is_err());
+    run.observe(Sample::scalar(3, 43, 0)?, 12, &trace(5))?;
+    run.retain_latest(&mut held, Media::Video, bytes, 12)?;
+    let request = held.request(Purpose::Calibration, 12)?;
+    let mut approval = None;
+    run.flush_reports(12, |message| {
+        let receipt = lab.director.receive(
+            &lab.inventory.device,
+            &signed,
+            message,
+            12,
+            |_, _| Ok(()),
+        )?;
+        if Target::new(message)? == request.report {
+            approval = Some(lab.director.authorize_raw(
+                &lab.inventory.device,
+                &signed,
+                message,
+                &request,
+                12,
+            )?);
+        }
+        Ok(receipt)
+    })?;
+    let permit = approval.context("missing calibration approval")?;
+    let mut attempts = 0;
+    for _ in 0..2 {
+        assert!(
+            run.release(&mut held, &permit, Purpose::Calibration, 12, |_| {
+                attempts += 1;
+                bail!("transport disconnected")
+            })
+            .is_err()
+        );
+    }
+    assert_eq!(attempts, 1);
+    Ok(())
+}
+
+#[cfg(feature = "onnx-tests")]
+#[test]
+fn tensor_abi_checks_layout_values_and_provider_before_activation()
+-> Result<()> {
+    use ringil_core::deployment::{Inference, Program};
+    use ringil_perception::TensorModel;
+    use vision_orchestration::inference::TensorSession;
+    let model = include_bytes!("../../../tests/fixtures/onnx/yolo26s.onnx");
+    let load = || TensorModel::load("onnx.f32.v1", model);
+    let mut session = load()?;
+    assert_eq!(session.shapes().0.dimensions(), &[1, 3, 64, 64]);
+    assert!(session.score(0).is_err());
+    assert!(session.run(&[0.0], |_| Ok(())).is_err());
+    let mut input = vec![0.0; 12288];
+    assert_eq!(session.run(&input, |out| Ok(out.len()))?, 6);
+    let plan = include_str!("../../../tests/fixtures/tensor.json");
+    for invalid in [
+        plan.replace("64,64", "64,65"),
+        plan.replace("1,1,6", "1,1,7"),
+        plan.replace(":4,", ":6,"),
+        plan.replace(":100}", ":0}"),
+    ] {
+        assert!(
+            Program::compile(invalid.as_bytes(), GOL, Some(load()?)).is_err()
+        );
+    }
+    assert!(Program::compile(PLAN, GOL, Some(load()?)).is_err());
+    let scalar = std::str::from_utf8(PLAN)?.replace("false", "true");
+    assert!(Program::compile(scalar.as_bytes(), GOL, Some(load()?)).is_err());
+    let mut run = Program::compile(plan.as_bytes(), GOL, Some(session))?;
+    assert_eq!(run.evaluate(Sample::tensor(1, &input, 0)?)?, (50, true));
+    input.fill(f32::NAN);
+    assert!(run.evaluate(Sample::tensor(2, &input, 0)?).is_err());
+    assert!(TensorModel::load("unknown", model).is_err());
+    assert!(
+        TensorModel::load(
+            "onnx.f32.v1",
+            include_bytes!("../../../tests/fixtures/onnx/scalar.onnx")
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn signed_heartbeat_only_elides_repeats_and_preserves_watermarks() -> Result<()>
+{
+    use ringil_core::deployment::Retention;
+    let mut lab = Lab::new()?;
+    let plan =
+        std::str::from_utf8(PLAN)?.replace('}', r#","heartbeat_ns":10}"#);
+    let mut grant = lab.grant(1, 1, GOL)?;
+    grant.workload.pipeline = Target::new(plan.as_bytes())?;
+    lab.mirror
+        .objects
+        .insert(grant.workload.pipeline, plan.into_bytes());
+    let dir = tempfile::tempdir()?;
+    let mut run = Runtime::<_, NoInference>::new(
+        Disk::provision(dir.path())?,
+        &lab.device,
+        lab.director.public(),
+        lab.inventory.clone(),
+    )?;
+    run.update(&lab.sign(&grant)?, &mut lab.mirror, 1)?;
+    let mut held = Retention::new(8, 1)?;
+    for (t, value) in
+        [(1, 41), (10, 41), (11, 41), (12, 42), (13, 30), (14, 30)]
+    {
+        assert_eq!(
+            run.observe(Sample::scalar(t, value, 0)?, 2, &trace(1))?,
+            value >= 40
+        );
+    }
+    assert!(
+        run.retain_latest(&mut held, Media::Audio, b"stale", 2)
+            .is_err()
+    );
+    drop(run);
+    let mut run = Runtime::<_, NoInference>::new(
+        Disk::open(dir.path())?,
+        &lab.device,
+        lab.director.public(),
+        lab.inventory.clone(),
+    )?;
+    run.resume(3)?;
+    assert!(
+        run.observe(Sample::scalar(14, 30, 0)?, 3, &trace(1))
+            .is_err()
+    );
+    run.observe(Sample::scalar(15, 30, 0)?, 3, &trace(1))?;
+    let mut received = Vec::new();
+    let signed = lab.sign(&grant)?;
+    run.flush_reports(3, |bytes| {
+        Ok(lab.director.receive(
+            &grant.device,
+            &signed,
+            bytes,
+            3,
+            |_, record| {
+                received.push(record.timestamp_ns.get());
+                Ok(())
+            },
+        )?)
+    })?;
+    assert_eq!(received, [1, 11, 12, 13, 15]);
+    Ok(())
+}
+
+#[cfg(feature = "onnx-tests")]
+#[path = "publication/video.rs"]
+mod video;

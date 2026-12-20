@@ -16,6 +16,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
 tracing.workspace = true
+zeroize = "1.9"
 opentelemetry.workspace = true
 galadril-ontology.workspace = true
 vision-orchestration.workspace = true

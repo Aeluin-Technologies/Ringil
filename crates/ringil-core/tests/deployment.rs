@@ -146,4 +146,9 @@ fn unavailable_inference_denies_loading_and_scoring() {
     use ringil_core::deployment::Inference;
     assert!(NoInference::load("onnx.i32.v1", b"untrusted").is_err());
     assert!(NoInference.score(1).is_err());
+    assert!(
+        NoInference
+            .project(&[], 0, std::num::NonZeroU32::MIN)
+            .is_err()
+    );
 }
